@@ -204,20 +204,38 @@ def read_file_if_exists(path: str) -> str:
         return f.read()
 
 
+SCHEMA_DEF_KEY = "$defs"
+"""Keyword for schema definitions, see AggregateGeneratedSchemasParam.def_key"""
+SCHEMA_GEN_DEF_KEY = "generated"
+"""Key of the generated section, see AggregateGeneratedSchemasParam.gen_def_key"""
+
+
 def remove_generated_schema_section(
-    schema: dict, def_key: str = "$defs", gen_def_key: str = "generated"
-) -> dict:
-    """Removes the generated section and the allOf entry that points to it.
+    schema: Any,
+    def_key: str = SCHEMA_DEF_KEY,
+    gen_def_key: str = SCHEMA_GEN_DEF_KEY,
+) -> Any:
+    """Removes the generated section and every reference that points to it.
 
     aggregate_generated_schemas() merges into an existing generated section and
     merge_deep() concatenates arrays, so a stale 'required' entry or 'type' would
     survive every regeneration. Mirrors osl.util.postProcessPage in PageBot.js of
-    mediawiki-extensions-OpenSemanticLab. Modifies schema in place.
+    mediawiki-extensions-OpenSemanticLab, which drops the allOf entry and, with
+    generate_root_ref, the root $ref. Modifies schema in place and returns it.
+
+    A schema that is not an object is returned unchanged. get_slot_content()
+    returns whatever the slot holds, and a slot stored with a non-json content
+    model gives a string, for which raising here aborted the whole upload.
     """
+    if not isinstance(schema, dict):
+        return schema
     gen_def_pointer = f"#/{def_key}/{gen_def_key}"
     defs = schema.get(def_key)
     if isinstance(defs, dict):
         defs.pop(gen_def_key, None)
+    # generate_root_ref=True points the root $ref at the section instead of allOf
+    if schema.get("$ref") == gen_def_pointer:
+        del schema["$ref"]
     if isinstance(schema.get("allOf"), list):
         schema["allOf"] = [
             entry
@@ -2082,6 +2100,51 @@ class OSW(BaseModel):
                     overwrite=self.policy,
                 )
 
+    def _check_property_title_unchanged(
+        self, entity: model.Entity, entity_title: str
+    ) -> None:
+        """Raises if a property page with the uuid of 'entity' exists under another
+        title, since writing would create a second property page with that uuid.
+
+        Parameters
+        ----------
+        entity
+            The property entity about to be stored
+        entity_title
+            The full target page title, e.g. 'Property:HasName'
+
+        Raises
+        ------
+        ValueError
+            If the wiki holds the uuid on a differing 'Property:' page
+        """
+        uuid = getattr(entity, "uuid", None)
+        if not uuid:
+            return
+
+        def normalize(full_title: str) -> str:
+            # MediaWiki: '_' equals ' ' and the first character is case-insensitive
+            namespace, _sep, name = full_title.replace("_", " ").partition(":")
+            return f"{namespace}:{name[:1].upper()}{name[1:]}"
+
+        # the base Entity @context maps uuid to the SMW property HasUuid
+        existing = self.site.semantic_search(f"[[HasUuid::{uuid!s}]]")
+        existing = [t for t in existing if t.startswith("Property:")]
+        differing = [t for t in existing if normalize(t) != normalize(entity_title)]
+        if not differing:
+            return
+        existing_str = ", ".join(f"'{t}'" for t in differing)
+        raise ValueError(
+            f"Cannot store property with uuid {uuid}: the wiki already holds it "
+            f"as {existing_str}, but the target title is '{entity_title}'. "
+            "Writing would create a second property page with the same uuid, "
+            "which happens when 'name' (or 'meta.wiki_page.title') changed. "
+            "If a replacement/rename of the property is intended, move the page "
+            f"'{differing[0]}' to '{entity_title}' in the wiki first, then repeat "
+            "the update. Otherwise keep the original 'name', or pass the existing "
+            "title in 'meta.wiki_page.title'."
+        )
+
     @staticmethod
     def _apply_overwrite_policy(param: OSW._ApplyOverwriteParam) -> WtPage:
         if param.inplace:
@@ -2536,6 +2599,8 @@ class OSW(BaseModel):
             if overwrite_class_param is None:
                 raise TypeError("'overwrite_class_param' must not be None!")
             entity_title = namespace_ + ":" + title_
+            if namespace_ == "Property" and param.offline is not True:
+                self._check_property_title_unchanged(entity_, entity_title)
             page = self._apply_overwrite_policy(
                 OSW._ApplyOverwriteParam(
                     page=WtPage(
@@ -2560,8 +2625,17 @@ class OSW(BaseModel):
                 and overwrite_class_param.overwrite
                 == AddOverwriteClassOptions.keep_existing
             )
+            # _apply_overwrite_policy() replaces jsondata, header and footer for
+            # this policy but returns the page with its remote jsonschema slot,
+            # so the regeneration below has to start from an empty schema to
+            # keep the promise that nothing of the remote page survives.
+            replaced_remote = (
+                overwrite_class_param.overwrite
+                == AddOverwriteClassOptions.replace_remote
+            )
             if not kept_existing and len(meta_category_templates.keys()) > 0:
                 generated_schemas = {}
+                generation_failed = False
                 try:
                     jsondata = page.get_slot_content("jsondata")
                     if param.remove_empty:
@@ -2579,6 +2653,9 @@ class OSW(BaseModel):
                         )
                         generated_schemas[key] = json.loads(schema_str)
                 except Exception as e:
+                    # the loop stops at the first template that fails, so what
+                    # it collected so far is an incomplete generation
+                    generation_failed = True
                     _logger.error(
                         f"Schema generation from template failed for {entity_}: {e}"
                     )
@@ -2592,36 +2669,64 @@ class OSW(BaseModel):
                     mode == AggregateGeneratedSchemasParamMode.DEFINITIONS_SECTION
                 )
 
-                stored_schema = page.get_slot_content("jsonschema") or {}
-                # Regenerate the generated section from scratch. Skip this when
-                # the generation failed, so the stored section is kept.
-                if definitions and len(generated_schemas) > 0:
-                    reset_generated_jsonld_context(
-                        stored_schema,
-                        isinstance(stored_schema.get("$defs"), dict)
-                        and "generated" in stored_schema["$defs"],
-                    )
-                    remove_generated_schema_section(stored_schema)
-                if definitions:
-                    for generated_schema in generated_schemas.values():
-                        if "@context" in generated_schema:
-                            merge_generated_jsonld_context(
-                                stored_schema, generated_schema.pop("@context")
+                # Leave the stored slot alone unless every template rendered.
+                # The form editor aborts the save in the same case: writing only
+                # the part that did render would replace the stored section with
+                # a fragment and drop what the failing templates contribute.
+                if generated_schemas and not generation_failed:
+                    stored_schema = page.get_slot_content("jsonschema")
+                    if not isinstance(stored_schema, dict):
+                        if stored_schema:
+                            _logger.warning(
+                                f"The jsonschema slot of '{entity_title}' does "
+                                "not hold an object and is replaced."
                             )
-                new_schema = aggregate_generated_schemas(
-                    AggregateGeneratedSchemasParam(
-                        target_schema=stored_schema,
-                        generated_schemas=generated_schemas,
-                        mode=mode,
+                        stored_schema = {}
+                    if replaced_remote:
+                        stored_schema = {}
+                    had_generated_section = (
+                        isinstance(stored_schema.get(SCHEMA_DEF_KEY), dict)
+                        and SCHEMA_GEN_DEF_KEY in stored_schema[SCHEMA_DEF_KEY]
                     )
-                ).aggregated_schema
-                if definitions and isinstance(
-                    (new_schema.get("$defs") or {}).get("generated"), dict
-                ):
-                    strip_root_members_superseded_by_generated(
-                        new_schema, new_schema["$defs"]["generated"]
+                    # Regenerate the generated section from scratch.
+                    if definitions:
+                        # @context belongs at the root, so it cannot be dropped
+                        # together with the generated section and is reset on its
+                        # own. ROOT_LEVEL is left out on purpose: its templates
+                        # emit parent references only, so reserving a block there
+                        # would insert an empty object into every hand written
+                        # context without ever filling it.
+                        reset_generated_jsonld_context(
+                            stored_schema, had_generated_section
+                        )
+                    # in both modes, like the form editor: a page that switched
+                    # mode keeps a pointer to a section that no longer exists
+                    remove_generated_schema_section(
+                        stored_schema, SCHEMA_DEF_KEY, SCHEMA_GEN_DEF_KEY
                     )
-                page.set_slot_content("jsonschema", new_schema)
+                    if definitions:
+                        for generated_schema in generated_schemas.values():
+                            if "@context" in generated_schema:
+                                merge_generated_jsonld_context(
+                                    stored_schema, generated_schema.pop("@context")
+                                )
+                    new_schema = aggregate_generated_schemas(
+                        AggregateGeneratedSchemasParam(
+                            target_schema=stored_schema,
+                            generated_schemas=generated_schemas,
+                            mode=mode,
+                            def_key=SCHEMA_DEF_KEY,
+                            gen_def_key=SCHEMA_GEN_DEF_KEY,
+                        )
+                    ).aggregated_schema
+                    generated_section = (new_schema.get(SCHEMA_DEF_KEY) or {}).get(
+                        SCHEMA_GEN_DEF_KEY
+                    )
+                    if definitions and isinstance(generated_section, dict):
+                        strip_root_members_superseded_by_generated(
+                            new_schema, generated_section
+                        )
+                    page.set_slot_content("jsonschema", new_schema)
             if param.offline is False and not kept_existing:
                 page.edit(
                     param.edit_comment, bot_edit=param.bot_edit
@@ -2810,18 +2915,14 @@ class OSW(BaseModel):
             comment_:
                 Command for the change log, by default None
             """
-            title_ = None
             namespace_ = None
             if hasattr(entity_, "meta"):
                 if entity_.meta and entity_.meta.wiki_page:
-                    if entity_.meta.wiki_page.title:
-                        title_ = entity_.meta.wiki_page.title
                     if entity_.meta.wiki_page.namespace:
                         namespace_ = entity_.meta.wiki_page.namespace
             if namespace_ is None:
                 namespace_ = get_namespace(entity_)
-            if title_ is None:
-                title_ = OSW.get_osw_id(entity_.uuid)
+            title_ = get_title(entity_)
             if namespace_ is None or title_ is None:
                 _logger.error("Unsupported entity type")
                 return

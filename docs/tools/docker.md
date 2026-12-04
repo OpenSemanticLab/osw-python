@@ -192,9 +192,14 @@ so that the server can read stdin.
 ToolHive starts the container itself and does not read the Compose file. Store
 the password in the ToolHive secret store, then start the workload:
 
+`--transport stdio` is required. Without it, ToolHive starts the image as a
+`streamable-http` server and does not attach stdin. `osw-mcp` supports stdio
+only, so it reads end of input, exits with code 0, and Docker restarts it.
+ToolHive then reports the workload as unhealthy.
+
 ```powershell
 thv secret set osw-wiki-dev-password
-thv run osw:local --name osw-wiki-dev `
+thv run osw:local --name osw-wiki-dev --transport stdio `
   -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org -e OSW_USERNAME=<user> `
   --secret osw-wiki-dev-password,target=OSW_PASSWORD `
   --volume "$env:USERPROFILE\osw-data\osw-wiki-dev:/data"
@@ -210,7 +215,7 @@ the container, not a Windows path. Mount the file read-only and point the
 variable at the mount target:
 
 ```powershell
-thv run osw:local --name osw-wiki-dev `
+thv run osw:local --name osw-wiki-dev --transport stdio `
   -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org `
   -e OSW_CRED_FILEPATH=/run/osw/accounts.pwd.yaml `
   --volume "$env:USERPROFILE\oc_personal\accounts.pwd.yaml:/run/osw/accounts.pwd.yaml:ro" `

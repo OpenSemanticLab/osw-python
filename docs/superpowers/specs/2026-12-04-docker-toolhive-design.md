@@ -166,7 +166,7 @@ The agent reads the host path. The container path is
 - Environment defaults set in the image: `OSW_DOWNLOAD_DIR=/data/downloads`,
   `OSW_STATE_DIR=/data/state`.
 - `ENTRYPOINT ["osw-entrypoint"]`, `CMD ["osw-mcp"]`.
-  - MCP: `docker run -i <image>` or `thv run <image>` (no arguments).
+  - MCP: `docker run -i <image>` or `thv run --transport stdio <image>` (no arguments).
   - CLI: `docker run --rm <image> osw <args>`.
 - `.dockerignore` excludes `.git`, virtual environments, `.env`,
   `accounts.pwd.yaml`, `osw_files/`, caches and generated `model/*.json`.
@@ -217,7 +217,7 @@ follow after the first working test.
 
 ```powershell
 thv secret set osw-wiki-dev-password
-thv run osw:local --name osw-wiki-dev `
+thv run osw:local --name osw-wiki-dev --transport stdio `
   -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org -e OSW_USERNAME=<user> `
   --secret osw-wiki-dev-password,target=OSW_PASSWORD `
   --volume "$env:USERPROFILE\osw-data\osw-wiki-dev:/data"
@@ -258,7 +258,7 @@ Two options:
      generated model and downloads.
    Activated with `thv config set-registry <file or URL>`, or in the
    desktop app under Settings, Registry. Then
-   `thv run osw --name <workload> -e OSW_DOMAIN=... --secret ... --volume ...`.
+   `thv run osw --name <workload> --transport stdio -e OSW_DOMAIN=... --secret ... --volume ...`.
    Sources: https://docs.stacklok.com/toolhive/tutorials/custom-registry,
    https://docs.stacklok.com/toolhive/reference/registry-schema-upstream.
 2. **Stacklok's default registry.** A pull request to Stacklok's registry

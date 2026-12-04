@@ -474,6 +474,82 @@ def strip_root_members_superseded_by_generated(
     return removed
 
 
+def _local_pointer_target(schema: dict, ref: Any) -> Optional[dict]:
+    """Return the dict a local JSON pointer ('#/...') points to in the schema
+    document, or None if the pointer is not local, bare, or unresolvable."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    node = schema
+    for token in ref[2:].split("/"):
+        token = token.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or token not in node:
+            return None
+        node = node[token]
+    return node if isinstance(node, dict) else None
+
+
+def _resolve_local_root_pointers(schema: dict, document: Optional[dict] = None) -> dict:
+    """Inline local JSON pointers ('#/...') held by the root '$ref' or by entries
+    of the root 'allOf' of a schema.
+
+    The code generator copies the root of a referenced schema into the referencing
+    node, where a local pointer would be looked up in the wrong document. The
+    pointer target is merged first, the keys of the node holding the pointer win
+    (as in resolveSchema of MwJson_util.js). Unresolvable pointers, remote
+    references and a pointer that repeats (cycle) are left unchanged. '$defs' is
+    kept. The input is not modified.
+
+    Pointers are looked up in 'document' if given (e.g. the page schema when
+    'schema' is its '$defs/generated' section), otherwise in 'schema'.
+
+    Limit: local pointers in the root 'anyOf'/'oneOf', in 'properties' and in
+    content that was inlined from a target are not resolved.
+    """
+    schema = deepcopy(schema)
+    resolved = set()
+    while True:
+        lookup = schema if document is None else document
+        ref = schema.get("$ref")
+        target = _local_pointer_target(lookup, ref)
+        if target is not None:
+            if ref in resolved:
+                break
+            resolved.add(ref)
+            rest = {k: v for k, v in schema.items() if k != "$ref"}
+            schema = merge_deep(deepcopy(target), rest)
+            continue
+        all_of = schema.get("allOf")
+        if not isinstance(all_of, list):
+            break
+        refs = [
+            entry["$ref"]
+            for entry in all_of
+            if isinstance(entry, dict)
+            and _local_pointer_target(lookup, entry.get("$ref")) is not None
+        ]
+        if not refs or any(r in resolved for r in refs):
+            break
+        base: dict = {}
+        kept = []
+        for entry in all_of:
+            target = (
+                _local_pointer_target(lookup, entry.get("$ref"))
+                if isinstance(entry, dict)
+                else None
+            )
+            if target is None:
+                kept.append(entry)
+                continue
+            resolved.add(entry["$ref"])
+            entry_rest = {k: v for k, v in entry.items() if k != "$ref"}
+            base = merge_deep(base, merge_deep(deepcopy(target), entry_rest))
+        rest = {k: v for k, v in schema.items() if k != "allOf"}
+        if kept:
+            rest["allOf"] = kept
+        schema = merge_deep(base, rest)
+    return schema
+
+
 # Reusable type definitions
 class OverwriteOptions(Enum):
     """Options for overwriting properties"""
@@ -1087,8 +1163,17 @@ class OSW(BaseModel):
         else:
             schema_str = ""
             if page.get_slot_content("jsonschema"):
-                schema = merge_generated_definitions(
-                    deepcopy(page.get_slot_content("jsonschema"))
+                schema = deepcopy(page.get_slot_content("jsonschema"))
+                generated = (schema.get("$defs") or {}).get("generated")
+                if isinstance(generated, dict):
+                    # resolve pointers of the generated section first, since
+                    # merge_generated_definitions drops its '$ref' when the
+                    # root holds '$ref': '#/$defs/generated'
+                    schema["$defs"]["generated"] = _resolve_local_root_pointers(
+                        generated, document=schema
+                    )
+                schema = _resolve_local_root_pointers(
+                    merge_generated_definitions(schema)
                 )
                 schema_str = json.dumps(schema)
         if (schema_str is None) or (schema_str == ""):

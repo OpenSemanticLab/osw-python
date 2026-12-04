@@ -92,6 +92,14 @@ Set `OSW_LOG_LEVEL` to a level name, a level number, or `OFF` to choose the
 level before the package is imported. `OFF` silences osw everywhere, including
 in your own handlers.
 
+Importing osw also imports the model packages, and `oold` writes a WARNING to
+the `oold.model` logger whenever one of them registers a class for a category
+that another one already registered, for example `Type Category:Item:
+osw.model.entity.Item replaces opensemantic.core.v1._model.Item`. osw leaves
+these records alone in your own code. The `osw` and `osw-mcp` commands hide
+them unless `OSW_LOG_MODEL_REGISTRATION=1` is set, see
+[Where messages go](tools/configuration.md#where-messages-go).
+
 ### Collecting osw's records in your application
 
 Configure logging the way you normally would and osw's records arrive there,

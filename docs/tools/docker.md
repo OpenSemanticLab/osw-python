@@ -203,6 +203,28 @@ thv run osw:local --name osw-wiki-dev `
 The host folder is `%USERPROFILE%\osw-data\osw-wiki-dev`. This follows the
 rule `<name>` equals the `--name` value.
 
+### Credential file instead of username and password
+
+`OSW_CRED_FILEPATH` is read inside the container, so it must name a path in
+the container, not a Windows path. Mount the file read-only and point the
+variable at the mount target:
+
+```powershell
+thv run osw:local --name osw-wiki-dev `
+  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org `
+  -e OSW_CRED_FILEPATH=/run/osw/accounts.pwd.yaml `
+  --volume "$env:USERPROFILE\oc_personal\accounts.pwd.yaml:/run/osw/accounts.pwd.yaml:ro" `
+  --volume "$env:USERPROFILE\osw-data\osw-wiki-dev:/data"
+```
+
+With `docker run`, use `-v` with the same two values. A Windows path such as
+`C:/Users/...` in `OSW_CRED_FILEPATH` does not start with `/`, so osw treats it
+as relative to `/data/work` and does not find the file.
+
+The credential file holds the passwords of every instance in it, and the
+container can read all of them. `OSW_USERNAME` with a ToolHive secret for
+`OSW_PASSWORD` gives the container only the one password it needs.
+
 For a read-only server, start a second workload with its own name, its own host
 folder and `-e OSW_READ_ONLY=true`. Do not reuse the folder of the first
 workload.

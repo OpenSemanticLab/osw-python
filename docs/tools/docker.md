@@ -37,11 +37,13 @@ The container uses these folders inside `/data`:
 | `work/` | The working directory. `osw file download` without `--target-dir` writes here. |
 | `state/` | The provenance ledger (`OSW_STATE_DIR`). |
 
-The host path `%USERPROFILE%\osw-data\<name>` maps to `/data`. `<name>` is the
-ToolHive `--name` or the Compose service name. With this rule an agent on the
-host can find the files without a lookup: it reads
-`%USERPROFILE%\osw-data\<name>\downloads\` for a file that the container
-downloaded to `/data/downloads/`.
+The host folder maps to `/data`. ToolHive and plain `docker run` use
+`%USERPROFILE%\osw-data\<name>`, where `<name>` is the ToolHive `--name` or the
+container name. Compose uses `<folder of the compose file>\osw-data\<service>`
+by default, where `<service>` is `mcp` or `cli`. `OSW_MCP_DATA_DIR` and
+`OSW_CLI_DATA_DIR` change the Compose folders. With these rules an agent on the
+host can find the files without a lookup: it reads the `downloads\` folder of
+the host folder for a file that the container downloaded to `/data/downloads/`.
 
 Do not run write operations from two containers on one folder at the same time.
 osw has no lock for the model file.
@@ -164,12 +166,12 @@ with a different `OSW_MCP_DATA_DIR`:
 
 Without Compose, pass the folder and the settings to `docker run`:
 
-```bash
-docker run --rm \
-  -v C:\Users\<user>\osw-data\cli:/data \
-  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org \
-  -e OSW_USERNAME=<user> \
-  -e OSW_PASSWORD \
+```powershell
+docker run --rm `
+  -v "$env:USERPROFILE\osw-data\cli:/data" `
+  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org `
+  -e OSW_USERNAME=<user> `
+  -e OSW_PASSWORD `
   osw:local osw status
 ```
 
@@ -182,15 +184,15 @@ so that the server can read stdin.
 ToolHive starts the container itself and does not read the Compose file. Store
 the password in the ToolHive secret store, then start the workload:
 
-```bash
+```powershell
 thv secret set osw-wiki-dev-password
-thv run osw:local --name osw-wiki-dev \
-  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org -e OSW_USERNAME=<user> \
-  --secret osw-wiki-dev-password,target=OSW_PASSWORD \
-  --volume C:\Users\<user>\osw-data\osw-wiki-dev:/data
+thv run osw:local --name osw-wiki-dev `
+  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org -e OSW_USERNAME=<user> `
+  --secret osw-wiki-dev-password,target=OSW_PASSWORD `
+  --volume "$env:USERPROFILE\osw-data\osw-wiki-dev:/data"
 ```
 
-The host folder is `C:\Users\<user>\osw-data\osw-wiki-dev`. This follows the
+The host folder is `%USERPROFILE%\osw-data\osw-wiki-dev`. This follows the
 rule `<name>` equals the `--name` value.
 
 For a read-only server, start a second workload with its own name, its own host

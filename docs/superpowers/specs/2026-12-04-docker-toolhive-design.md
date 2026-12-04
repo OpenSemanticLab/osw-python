@@ -112,8 +112,10 @@ one folder. Each folder is mounted at `/data`:
   state/       provenance ledger (OSW_STATE_DIR)
 ```
 
-`<name>` is the ToolHive workload name (`--name`) or the Compose service
-name. This fixed naming rule is the only thing Claude Code needs to find the
+`<name>` is the ToolHive workload name (`--name`) or the container name for
+plain `docker run`. Compose differs: its default folders are
+`<folder of the compose file>\osw-data\<service>` (`mcp` or `cli`), set by
+`OSW_MCP_DATA_DIR` and `OSW_CLI_DATA_DIR`. This fixed naming rule is the only thing Claude Code needs to find the
 files. `docs/tools/docker.md` states the rule and the mapping from host path
 to `/data`, so no skill is needed. Folder isolation also removes the race on
 `model/entity.py` (`src/osw/core.py:807-812`), because each folder has one
@@ -213,12 +215,12 @@ outbound connections. Network isolation stays on, so traffic still goes
 through ToolHive's egress proxy (`HTTPS_PROXY`). A restricting profile can
 follow after the first working test.
 
-```
+```powershell
 thv secret set osw-wiki-dev-password
-thv run osw:local --name osw-wiki-dev \
-  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org -e OSW_USERNAME=<user> \
-  --secret osw-wiki-dev-password,target=OSW_PASSWORD \
-  --volume C:\Users\<user>\osw-data\osw-wiki-dev:/data
+thv run osw:local --name osw-wiki-dev `
+  -e OSW_DOMAIN=wiki-dev.open-semantic-lab.org -e OSW_USERNAME=<user> `
+  --secret osw-wiki-dev-password,target=OSW_PASSWORD `
+  --volume "$env:USERPROFILE\osw-data\osw-wiki-dev:/data"
 ```
 
 A read-only variant uses its own name, its own host folder and

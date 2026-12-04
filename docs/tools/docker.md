@@ -59,11 +59,19 @@ files. The entrypoint script runs before every command and checks
   files into `model/` and writes the new key. Existing files in `model/` are
   overwritten. This includes `entity.py`, so classes that osw generated earlier
   are dropped. `fetch_schema` generates them again on the next write operation.
-- If the key is the same, the script changes nothing.
+- If one of the three files is missing, the script copies them again in the
+  same way, even when the key is the same.
+- If the key is the same and all three files exist, the script changes nothing.
 - The script keeps all other files in `model/`, such as generated `*.json`
   schema files.
 
 Do not edit files in `model/` by hand. A seed change overwrites them.
+
+Do not replace the entrypoint (`docker run --entrypoint`, Compose
+`entrypoint:`) when a host folder is mounted at `/data`. The mounted folder
+hides the model files in the image, and only the entrypoint copies them into
+the host folder. Without it, `import osw` fails on an empty `model/` folder.
+Without a mounted folder, the image already contains the model files.
 
 The entrypoint also creates the four folders when they are missing. If `/data`
 is not writable for the container user, it stops with a message that names the

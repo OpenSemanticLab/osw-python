@@ -23,9 +23,8 @@ MCP_INIT = (
 
 
 @pytest.fixture(scope="session")
-def image():
-    log = REPO_ROOT / ".superpowers/sdd/2026-12-04-docker-toolhive/build.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
+def image(tmp_path_factory):
+    log = tmp_path_factory.mktemp("docker-build") / "build.log"
     with open(log, "w", encoding="utf-8") as f:
         result = subprocess.run(
             ["docker", "build", "-t", IMAGE, "."],
@@ -33,7 +32,10 @@ def image():
             stdout=f,
             stderr=subprocess.STDOUT,
         )
-    assert result.returncode == 0, f"docker build failed, see {log}"
+    tail = "
+".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
+    assert result.returncode == 0, f"docker build failed ({log}):
+{tail}"
     return IMAGE
 
 

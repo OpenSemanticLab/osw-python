@@ -69,6 +69,16 @@ unreadable provenance ledger are reported that way. `OSW_LOG_LEVEL` sets how
 much of it appears, and an application that configures logging itself takes the
 records over. See [Logging](../get-started.md#logging).
 
+The `osw` and `osw-mcp` commands hide one kind of message from the `oold`
+package: the `Type ... replaces ...` and `Controller ... takes precedence over
+...` lines. `oold` writes one of them whenever an installed model package
+registers a class or controller for a category that another package already
+registered. They describe the expected setup, not a problem. Set
+`OSW_LOG_MODEL_REGISTRATION=1` in the environment of the command to show them
+again. The variable is read from the process environment when the command
+starts, not from a `.env` file. Every other message of `oold` still appears.
+A plain `import osw` in your own code is not affected.
+
 Both kinds of message are written to stderr, never to stdout. The MCP server
 speaks JSON-RPC over stdout, and the CLI writes its `--json` output there, so
 stdout has to stay free.

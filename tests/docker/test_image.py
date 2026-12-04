@@ -32,10 +32,9 @@ def image(tmp_path_factory):
             stdout=f,
             stderr=subprocess.STDOUT,
         )
-    tail = "
-".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
-    assert result.returncode == 0, f"docker build failed ({log}):
-{tail}"
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    tail = chr(10).join(lines[-40:])
+    assert result.returncode == 0, f"docker build failed ({log}):{chr(10)}{tail}"
     return IMAGE
 
 

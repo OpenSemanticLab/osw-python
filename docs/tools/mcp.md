@@ -244,13 +244,14 @@ uv tool install --reinstall --editable ".[mcp]"
   process locks the tool's `Scripts` directory. Stop the MCP clients first.
 
 One difference decides between `uvx` and the editable install.
-`create_or_update_entity` and
-`export_entity_jsonld` call `fetch_schema`, which regenerates
-`src/osw/model/entity.py` inside the installed package. `uvx` builds a
+`create_or_update_entity` always calls `fetch_schema`, which regenerates
+`src/osw/model/entity.py` inside the installed package. `export_entity_jsonld`
+calls it only when the generated model has no class for the entity's category
+yet. `uvx` builds a
 non-editable wheel, so the regenerated file is written into the uv cache. Under
 an editable install, as under `pip install -e` or `uv sync`, it is written into
 your working tree, where git tracks it. Note that `export_entity_jsonld` is
-declared read-only and still triggers this. The remaining read tools
+declared read-only and can still trigger this. The remaining read tools
 (`get_entity`, `get_slot`, `get_category_schema`, ...) read raw page slots and
 never trigger it. So choose `uvx` whenever a client may call either of those two
 operations, and the editable install otherwise.

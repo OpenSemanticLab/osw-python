@@ -79,6 +79,21 @@ def test_chain_via_generated(monkeypatch, tmp_path):
     assert "o: " in code
 
 
+def test_root_ref_chain_via_generated(monkeypatch, tmp_path):
+    item = {
+        "$ref": "#/$defs/generated",
+        "title": "Item",
+        "$defs": {"generated": {"$ref": "#/$defs/other"}, **OTHER},
+    }
+    code, written = fetch_item(item, monkeypatch, tmp_path)
+    files_line = next(
+        line.strip() for line in code.splitlines() if line.strip().startswith("files:")
+    )
+    assert "Any" not in files_line
+    assert written["title"] == "Item"
+    assert "o" in written["properties"]
+
+
 def test_root_ref_local_pointer(monkeypatch, tmp_path):
     item = {"$ref": "#/$defs/other", "title": "Item", "$defs": OTHER}
     code, _ = fetch_item(item, monkeypatch, tmp_path)

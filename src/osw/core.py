@@ -488,7 +488,7 @@ def _local_pointer_target(schema: dict, ref: Any) -> Optional[dict]:
     return node if isinstance(node, dict) else None
 
 
-def _resolve_local_root_pointers(schema: dict) -> dict:
+def _resolve_local_root_pointers(schema: dict, document: Optional[dict] = None) -> dict:
     """Inline local JSON pointers ('#/...') held by the root '$ref' or by entries
     of the root 'allOf' of a schema.
 
@@ -499,14 +499,18 @@ def _resolve_local_root_pointers(schema: dict) -> dict:
     references and a pointer that repeats (cycle) are left unchanged. '$defs' is
     kept. The input is not modified.
 
+    Pointers are looked up in 'document' if given (e.g. the page schema when
+    'schema' is its '$defs/generated' section), otherwise in 'schema'.
+
     Limit: local pointers in the root 'anyOf'/'oneOf', in 'properties' and in
     content that was inlined from a target are not resolved.
     """
     schema = deepcopy(schema)
     resolved = set()
     while True:
+        lookup = schema if document is None else document
         ref = schema.get("$ref")
-        target = _local_pointer_target(schema, ref)
+        target = _local_pointer_target(lookup, ref)
         if target is not None:
             if ref in resolved:
                 break
@@ -521,7 +525,7 @@ def _resolve_local_root_pointers(schema: dict) -> dict:
             entry["$ref"]
             for entry in all_of
             if isinstance(entry, dict)
-            and _local_pointer_target(schema, entry.get("$ref")) is not None
+            and _local_pointer_target(lookup, entry.get("$ref")) is not None
         ]
         if not refs or any(r in resolved for r in refs):
             break
@@ -529,7 +533,7 @@ def _resolve_local_root_pointers(schema: dict) -> dict:
         kept = []
         for entry in all_of:
             target = (
-                _local_pointer_target(schema, entry.get("$ref"))
+                _local_pointer_target(lookup, entry.get("$ref"))
                 if isinstance(entry, dict)
                 else None
             )
@@ -1159,10 +1163,17 @@ class OSW(BaseModel):
         else:
             schema_str = ""
             if page.get_slot_content("jsonschema"):
-                schema = _resolve_local_root_pointers(
-                    merge_generated_definitions(
-                        deepcopy(page.get_slot_content("jsonschema"))
+                schema = deepcopy(page.get_slot_content("jsonschema"))
+                generated = (schema.get("$defs") or {}).get("generated")
+                if isinstance(generated, dict):
+                    # resolve pointers of the generated section first, since
+                    # merge_generated_definitions drops its '$ref' when the
+                    # root holds '$ref': '#/$defs/generated'
+                    schema["$defs"]["generated"] = _resolve_local_root_pointers(
+                        generated, document=schema
                     )
+                schema = _resolve_local_root_pointers(
+                    merge_generated_definitions(schema)
                 )
                 schema_str = json.dumps(schema)
         if (schema_str is None) or (schema_str == ""):

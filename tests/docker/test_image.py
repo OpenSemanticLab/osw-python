@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -133,6 +134,7 @@ def test_unwritable_data_fails_clearly(image):
     assert r.returncode != 0
     assert "12345" in r.stderr
     assert "not writable" in r.stderr
+    assert "user:" in r.stderr
 
 
 def test_cli_args_pass_through(image):
@@ -179,3 +181,49 @@ def test_mcp_initialize(image):
         if msg.get("id") == 1 and "serverInfo" in msg.get("result", {}):
             found = True
     assert found, (r.stdout, r.stderr)
+
+
+def test_dependencies_match_lock(image):
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {
+        p["name"]: p["version"]
+        for p in lock["package"]
+        if p["name"] in ("pydantic", "pydantic-core", "mcp")
+    }
+    assert set(locked) == {"pydantic", "pydantic-core", "mcp"}
+    code = (
+        "import importlib.metadata as m; "
+        "[print(n, m.version(n)) for n in ('pydantic', 'pydantic-core', 'mcp')]"
+    )
+    r = run(["python", "-c", code])
+    assert r.returncode == 0, r.stderr
+    installed = dict(line.split() for line in r.stdout.splitlines())
+    assert installed == locked
+
+
+def test_import_without_entrypoint(image):
+    r = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "python",
+            IMAGE,
+            "-c",
+            "import osw.model.entity, osw.core",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+
+
+def test_missing_seed_file_is_restored(image, tmp_path):
+    assert run(["true"], data_dir=tmp_path).returncode == 0
+    entity = tmp_path / "model/entity.py"
+    entity.unlink()
+    r = run(["python", "-c", "import osw.model.entity"], data_dir=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert entity.is_file()

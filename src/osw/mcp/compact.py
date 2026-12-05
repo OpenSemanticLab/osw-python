@@ -23,10 +23,12 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable
 
-import pydantic_core
 from mcp.types import TextContent
+from pydantic import TypeAdapter
 
 from osw.wtsite import SLOTS
+
+_ANY = TypeAdapter(Any)
 
 #: Top-level keys each op's MCP result leaves out. Each is either an argument
 #: of the call, a fixed value, or data that another field already holds.
@@ -105,10 +107,11 @@ def compact_result(op_name: str, result: dict) -> dict:
 def to_text(result: Any) -> str:
     """Serialize ``result`` as JSON without indentation or spaces.
 
-    Uses the same converter as the MCP SDK, with the same ``fallback=str`` for
-    a value that is not JSON-serializable, and only leaves out the indentation.
+    Uses pydantic's JSON serializer, as the MCP SDK does, with the same
+    ``fallback=str`` for a value that is not JSON-serializable, and only
+    leaves out the indentation.
     """
-    return pydantic_core.to_json(result, fallback=str).decode()
+    return _ANY.dump_json(result, fallback=str).decode()
 
 
 def describe(op_name: str, description: str | None) -> str | None:

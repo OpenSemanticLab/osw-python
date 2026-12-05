@@ -205,7 +205,7 @@ Why the MCP server is shaped the way it is, and how that differs from the CLI:
   context. The server serializes a result as JSON without indentation and
   leaves out what the model does not need: arguments of the call that the
   result would repeat (e.g. `title` in `get_entity`), fields that repeat other
-  fields (e.g. `declared_unused` in `get_field_usage`, `titles` in
+  fields (e.g. `declared_unused` in `get_field_usage`, `titles` and `urls` in
   `create_or_update_entity`, and `titles` in `search_ask` with printouts), and
   default values (`truncated` when false, `count` when it equals the number of
   returned items, `changed: true` in `set_slot`). `truncated: true`,

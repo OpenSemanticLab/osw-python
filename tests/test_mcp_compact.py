@@ -86,7 +86,7 @@ def test_get_field_usage_drops_category_and_declared_unused():
     assert out["skipped"] == []
 
 
-def test_create_or_update_entity_drops_titles_and_keeps_urls():
+def test_create_or_update_entity_drops_titles_and_urls():
     result = {
         "titles": ["Item:OSW1"],
         "created": ["Item:OSW1"],
@@ -97,8 +97,8 @@ def test_create_or_update_entity_drops_titles_and_keeps_urls():
     }
     out = compact.compact_result("create_or_update_entity", result)
     assert "titles" not in out
-    # The osl-tasks skill reads `urls` for the link marker it writes.
-    assert out["urls"] == result["urls"]
+    # The osl-tasks skill reads the URL from get_entity instead.
+    assert "urls" not in out
     assert out["skipped"] == []
     assert out["created"] == ["Item:OSW1"]
 

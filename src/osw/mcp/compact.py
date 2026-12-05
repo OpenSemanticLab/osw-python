@@ -40,7 +40,7 @@ OMIT: dict[str, tuple[str, ...]] = {
     "list_page_slots": ("title", "valid_slot_keys"),
     "read_file_text": ("title", "encoding"),
     "get_field_usage": ("category", "declared_unused"),
-    "create_or_update_entity": ("titles",),
+    "create_or_update_entity": ("titles", "urls"),
 }
 
 #: Ops whose result is returned unchanged, apart from the serialization.
@@ -62,8 +62,9 @@ _NOTES: dict[str, str] = {
         "``declared: true`` and ``populated: 0``."
     ),
     "create_or_update_entity": (
-        "``titles`` is left out; the written pages are the union of "
-        "``created``, ``updated`` and ``skipped``."
+        "``titles`` and ``urls`` are left out. The written pages are the "
+        "union of ``created``, ``updated`` and ``skipped``; ``get_entity`` "
+        "returns the ``url`` of a page."
     ),
     "search_ask": (
         "With ``printouts``, ``titles`` is left out, because every entry of "

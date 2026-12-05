@@ -2,7 +2,7 @@
 name: osl-tasks
 description: Use when importing local todo or note files into an OpenSemanticLab (OSL) wiki as Task entities, or when listing, filtering and updating tasks that already live in OSL. Requires the `osw` CLI or the osw MCP server.
 metadata:
-  version: "2.9.1"
+  version: "2.10.0"
 ---
 
 # OSL task management
@@ -44,7 +44,7 @@ server for the MCP tools. Then stop.
 | `osw schema props <category>` | `get_category_property_map` | The SMW property name of each field, for queries. |
 | `osw search ask '<query>'` | `search_ask` | Listing and filtering tasks. |
 | `osw search label '<label>' --category <c>` | `search_by_label` | Resolving a person or a project by name. |
-| `osw entity get <title>` | `get_entity` | Reading a task before updating it. |
+| `osw entity get <title>` | `get_entity` | Reading a task before updating it, and reading the URL of a created task. |
 | `osw entity put <category> --jsondata '<json>'` | `create_or_update_entity` | Creating and updating. |
 | `osw entity validate <category> --jsondata '<json>'` | `validate_entity` | Checking a payload without writing it. |
 
@@ -172,9 +172,9 @@ status page name you got wrong is reported as
 once per run, not once per task; a later task in the same run reuses fields
 that are already proven correct.
 
-The result reports `created`, `updated` and `skipped`, plus `urls`. The CLI
-result also has `titles`, the union of the three lists; the MCP tool result
-leaves it out. A create must show the page under `created`. If it shows up under
+The result reports `created`, `updated` and `skipped`. The CLI result also has
+`titles`, the union of the three lists, and `urls`; the MCP tool result leaves
+both out. A create must show the page under `created`. If it shows up under
 `updated`, the page already existed and you have overwritten it.
 
 ## Updating a task
@@ -339,7 +339,10 @@ A Markdown link appended to the todo line:
 - [ ] Fix the parser ([OSW](https://<domain>/wiki/Item:OSW1234...))
 ```
 
-`entity put` returns `urls`, so use the returned URL without changing it.
+Read the URL with `entity get <title>` (MCP tool `get_entity`) for the page
+that the write reported under `created`, and use its `url` field without
+changing it. Do not build the URL yourself. The MCP result of `entity put` has
+no URL, so this step is the same with the CLI and with the MCP server.
 
 ## The duplicate rule
 

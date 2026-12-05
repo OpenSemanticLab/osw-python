@@ -753,7 +753,7 @@ def test_instance_flag_unknown_iri_exits_cleanly(runner, monkeypatch, tmp_path):
     assert "Traceback" not in result.stderr
 
 
-def test_successful_command_reports_only_the_credential_source(
+def test_successful_command_reports_no_source(
     runner, configured_env, monkeypatch, tmp_path
 ):
     monkeypatch.chdir(tmp_path)  # no accounts.pwd.yaml to discover
@@ -761,9 +761,7 @@ def test_successful_command_reports_only_the_credential_source(
     result = runner.invoke(app, ["instances", "list"])
 
     assert result.exit_code == 0, result.stderr
-    lines = _banner_lines(result.stderr)
-    assert len(lines) == 1
-    assert lines[0].startswith("[osw] credentials    :")
+    assert _banner_lines(result.stderr) == []
 
 
 def test_verbose_adds_the_env_file_line(runner, configured_env, monkeypatch, tmp_path):
@@ -793,6 +791,50 @@ def test_failing_command_reports_every_source_without_verbose(
     assert lines[1].startswith("[osw] env file       :")
     # The stdio-hang rationale belongs to the MCP server, not to the CLI.
     assert "stdio transport" not in result.stderr
+
+
+def test_failing_op_error_reports_every_source_before_the_error(
+    runner, monkeypatch, tmp_path
+):
+    cred_file = tmp_path / "accounts.yaml"
+    cred_file.write_text(
+        yaml.safe_dump({"wiki-a.example.org": {"username": "a", "password": "b"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OSW_CRED_FILEPATH", str(cred_file))
+    monkeypatch.chdir(tmp_path)
+    config.reset()
+
+    result = runner.invoke(app, ["--instance", "nope.example.org", "instances", "list"])
+
+    assert result.exit_code == 3  # UnknownInstance
+    lines = result.stderr.strip().splitlines()
+    assert lines[0].startswith("[osw] credential file:")
+    assert lines[1].startswith("[osw] env file       :")
+    assert lines[2].startswith("UnknownInstance:")
+
+
+def test_failing_verbose_command_reports_each_source_once(
+    runner, monkeypatch, tmp_path
+):
+    cred_file = tmp_path / "accounts.yaml"
+    cred_file.write_text(
+        yaml.safe_dump({"wiki-a.example.org": {"username": "a", "password": "b"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OSW_CRED_FILEPATH", str(cred_file))
+    monkeypatch.chdir(tmp_path)
+    config.reset()
+
+    result = runner.invoke(
+        app, ["--verbose", "--instance", "nope.example.org", "instances", "list"]
+    )
+
+    assert result.exit_code == 3  # UnknownInstance
+    lines = _banner_lines(result.stderr)
+    assert len(lines) == 2
+    assert lines[0].startswith("[osw] credential file:")
+    assert lines[1].startswith("[osw] env file       :")
 
 
 # -- status reports a credential-file username too (regression, Change 2) -------

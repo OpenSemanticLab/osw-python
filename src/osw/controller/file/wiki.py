@@ -362,7 +362,9 @@ class WikiFileController(model.WikiFile, RemoteFileController):
         if self.name is None:
             self.name = name
         if suffix is None:
-            title = get_title(self)
+            # meta is written only at the end of _init, so before that
+            # get_title would return the OSW-ID instead of the given title
+            title = self.title if self.title is not None else get_title(self)
             if "." in title:
                 suffix = "." + title.split(".")[-1]
             else:

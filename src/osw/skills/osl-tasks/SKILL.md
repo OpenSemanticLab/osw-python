@@ -172,8 +172,9 @@ status page name you got wrong is reported as
 once per run, not once per task; a later task in the same run reuses fields
 that are already proven correct.
 
-The result reports `created`, `updated` and `skipped`, plus `titles` and
-`urls`. A create must show the page under `created`. If it shows up under
+The result reports `created`, `updated` and `skipped`, plus `urls`. The CLI
+result also has `titles`, the union of the three lists; the MCP tool result
+leaves it out. A create must show the page under `created`. If it shows up under
 `updated`, the page already existed and you have overwritten it.
 
 ## Updating a task

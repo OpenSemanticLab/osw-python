@@ -201,6 +201,19 @@ Why the MCP server is shaped the way it is, and how that differs from the CLI:
 - **stdio only.** SSE is deprecated upstream, and HTTP would need a
   per-connection auth model this server does not have: it holds one set of wiki
   credentials, which every client would share.
+- **Compact tool results.** Every tool result goes into the calling model's
+  context. The server serializes a result as JSON without indentation and
+  leaves out what the model does not need: arguments of the call that the
+  result would repeat (e.g. `title` in `get_entity`), fields that repeat other
+  fields (e.g. `declared_unused` in `get_field_usage`, `titles` in
+  `create_or_update_entity`, and `titles` in `search_ask` with printouts), and
+  default values (`truncated` when false, `count` when it equals the number of
+  returned items, `changed: true` in `set_slot`). `truncated: true`,
+  `exists: false`, `skipped`, error payloads and the `status` result always
+  stay. The server instructions and the tool descriptions state these rules.
+  The CLI returns the complete result, also with `--json`, so the op functions
+  keep every field and only the MCP layer (`src/osw/mcp/compact.py`) drops
+  them.
 - **`mcp` is an extra, not a base dependency.** The SDK pulls in a server stack
   (starlette, uvicorn, sse-starlette) that nothing in the Python API or the CLI
   needs, so only users who actually run the server pay for it.

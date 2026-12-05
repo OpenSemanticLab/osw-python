@@ -609,6 +609,48 @@ def test_download_file_writes_to_tmp_path(
     assert written.read_bytes() == b"hello world"
 
 
+def test_download_file_with_the_real_controller_writes_the_file(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    """The controller gets a title but no name; get() must still work (#237)."""
+    from types import SimpleNamespace
+
+    from osw.controller.file.wiki import OSW, WikiFileController
+
+    class RawStream(io.BytesIO):
+        """urllib3's response body, whose read() takes decode_content."""
+
+        def read(self, size=-1, decode_content=False):
+            return super().read(size)
+
+    fake_osw, _page = _fake_osw_with_page(exists=True)
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+
+    mw_site = MagicMock()
+    response = MagicMock(headers={}, status_code=200, raw=RawStream(b"hello"))
+    mw_site.connection.get.return_value = response
+    built = {}
+
+    def real_controller(osw, **kwargs):
+        # The real class with the arguments _file_controller passes; only the
+        # session is a placeholder, set after construction so nothing connects.
+        controller = WikiFileController(osw=None, **kwargs)
+        controller.osw = OSW.construct(site=SimpleNamespace(mw_site=mw_site))
+        built.update(kwargs)
+        return controller
+
+    monkeypatch.setattr("osw.cli.ops.WikiFileController", real_controller)
+
+    result = runner.invoke(
+        app,
+        ["file", "download", "File:OSWabc123.txt", "--target-dir", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert built == {"title": "OSWabc123.txt", "namespace": "File"}
+    assert (tmp_path / "OSWabc123.txt").read_bytes() == b"hello"
+
+
 def test_download_file_missing_page_raises_not_found(
     runner, configured_env, monkeypatch, tmp_path
 ):

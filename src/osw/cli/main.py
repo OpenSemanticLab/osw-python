@@ -11,6 +11,7 @@ given invocation is built lazily, inside each command's callback, so
 from __future__ import annotations
 
 import inspect
+import io
 import sys
 from typing import Any, Optional, get_type_hints
 
@@ -115,7 +116,10 @@ def _callback(
         False, "--read-only", help="Refuse write operations."
     ),
     verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Show full tracebacks on unexpected errors."
+        False,
+        "--verbose",
+        "-v",
+        help="Show full tracebacks and the configuration source report.",
     ),
 ) -> None:
     """osw: command-line access to an OpenSemanticLab (OSW) instance.
@@ -247,13 +251,21 @@ def _run(op: Operation, typer_ctx: typer.Context, kwargs: dict[str, Any]) -> Non
         if content_model == "json" and isinstance(content, str):
             kwargs["content"] = json_value(content)
 
+    verbose = bool(opts.get("verbose"))
+    # Without --verbose the source report is held back and written only when
+    # the command fails, so a successful call leaves stderr free of it.
+    report = None if verbose else io.StringIO()
+
+    def report_sources() -> None:
+        if report is not None:
+            print(report.getvalue(), end="", file=sys.stderr, flush=True)
+            config.log_env_file_source()
+
     try:
-        verbose = bool(opts.get("verbose"))
         # Before anything that can fail, so every error still reports which
         # files were read. --instance is validated against the credential file
-        # this names, so the banner belongs above that check too. The env-file
-        # line is suppressed unless the command is verbose or fails.
-        config.log_config_sources(verbose=verbose)
+        # this names, so the report belongs above that check too.
+        config.log_config_sources(stream=report, verbose=verbose)
 
         instance = opts.get("instance")
         if instance:
@@ -273,15 +285,14 @@ def _run(op: Operation, typer_ctx: typer.Context, kwargs: dict[str, Any]) -> Non
         bound = bind(op, context)
         result = bound(**kwargs)
     except OpError as exc:
-        if not verbose:
-            config.log_env_file_source()
+        report_sources()
         typer.echo(f"{exc.type}: {exc}", err=True)
         raise typer.Exit(exc.exit_code)
     except Exception as exc:
-        if opts.get("verbose"):
+        if verbose:
             raise
         # A failing command still reports every source, even non-verbosely.
-        config.log_env_file_source()
+        report_sources()
         typer.echo(f"{type(exc).__name__}: {exc}", err=True)
         raise typer.Exit(1)
 

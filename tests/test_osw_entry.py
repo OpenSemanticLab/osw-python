@@ -150,3 +150,123 @@ def test_the_helper_does_not_override_an_already_set_log_level(monkeypatch):
     osw_entry._suppress_import_notice()
 
     assert os.environ["OSW_LOG_LEVEL"] == "DEBUG"
+
+
+# oold writes a WARNING to the oold.model logger whenever a model class or
+# controller replaces an earlier registration for the same category. Nothing
+# configures that logger, so Python's last-resort handler prints the records
+# to stderr. The osw console script hides them unless
+# OSW_LOG_MODEL_REGISTRATION asks for them. osw-mcp leaves them alone.
+REGISTRATION_MARKERS = (" replaces ", " takes precedence over ")
+
+
+def _registration_lines(stderr: str) -> list[str]:
+    return [
+        line
+        for line in stderr.splitlines()
+        if line.startswith(("Type ", "Controller "))
+        and any(marker in line for marker in REGISTRATION_MARKERS)
+    ]
+
+
+def _env_without_registration_flag() -> dict:
+    env = _env_without_log_level()
+    env.pop("OSW_LOG_MODEL_REGISTRATION", None)
+    return env
+
+
+def test_the_osw_console_script_hides_the_model_registration_messages():
+    result = subprocess.run(
+        [_console_script("osw"), "--help"],
+        capture_output=True,
+        **_DECODE,
+        env=_env_without_registration_flag(),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _registration_lines(result.stderr) == []
+
+
+def test_the_osw_mcp_console_script_keeps_the_model_registration_messages():
+    """The server's stderr goes to the MCP client's log file, not to the
+    model, so the messages cost no context there and stay as they were."""
+    result = subprocess.run(
+        [_console_script("osw-mcp"), "--version"],
+        capture_output=True,
+        **_DECODE,
+        env=_env_without_registration_flag(),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _registration_lines(result.stderr) != []
+
+
+def test_the_registration_messages_return_when_the_variable_asks_for_them():
+    """The installed model packages register classes for the same categories,
+    so loading them always writes at least one of these messages. Without
+    that, this test could not tell 'shown' from 'never written'."""
+    env = _env_without_registration_flag()
+    env["OSW_LOG_MODEL_REGISTRATION"] = "1"
+    result = subprocess.run(
+        [_console_script("osw"), "--help"],
+        capture_output=True,
+        **_DECODE,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _registration_lines(result.stderr) != []
+
+
+def test_the_filter_drops_only_the_registration_messages(monkeypatch):
+    """Other WARNING records of oold.model, such as removed extra attributes,
+    must still reach the user."""
+    import logging
+
+    import osw_entry
+
+    monkeypatch.delenv("OSW_LOG_MODEL_REGISTRATION", raising=False)
+    logger = logging.getLogger("oold.model")
+    seen: list[str] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    handler = _Collect()
+    logger.addHandler(handler)
+    before = list(logger.filters)
+    try:
+        osw_entry._quiet_model_registration()
+        logger.warning("Type %s: %s replaces %s", "Category:A", "x.B", "y.B")
+        logger.warning(
+            "Controller %s: %s takes precedence over %s", "Category:A", "x.C", "y.C"
+        )
+        logger.warning("Removed extra attributes: %s", ["z"])
+        logger.error("Type %s: something else failed", "Category:A")
+    finally:
+        logger.removeHandler(handler)
+        logger.filters[:] = before
+
+    assert seen == [
+        "Removed extra attributes: ['z']",
+        "Type Category:A: something else failed",
+    ]
+
+
+def test_the_filter_is_installed_once_however_often_the_helper_runs(monkeypatch):
+    import logging
+
+    import osw_entry
+
+    monkeypatch.delenv("OSW_LOG_MODEL_REGISTRATION", raising=False)
+    logger = logging.getLogger("oold.model")
+    before = list(logger.filters)
+    try:
+        osw_entry._quiet_model_registration()
+        osw_entry._quiet_model_registration()
+        added = [f for f in logger.filters if f not in before]
+    finally:
+        logger.filters[:] = before
+
+    assert len(added) == 1

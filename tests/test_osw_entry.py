@@ -127,17 +127,47 @@ def test_the_osw_mcp_console_script_stays_quiet_and_leaves_stdout_empty():
     assert result.stdout.strip() == ""
 
 
-def test_the_level_the_shim_sets_is_osws_own_default():
+def test_the_level_the_mcp_shim_sets_is_osws_own_default():
     """osw_entry writes the level name out instead of importing it, so a
-    change to osw.DEFAULT_LOG_LEVEL would otherwise leave the shim setting a
-    different level than osw would have picked, and silently change what the
-    console scripts log."""
+    change to osw.DEFAULT_LOG_LEVEL would otherwise leave the osw-mcp shim
+    setting a different level than osw would have picked, and silently change
+    what the server logs. The server's stderr goes to the MCP client's log
+    file, not to the model, so it keeps osw's default."""
     import logging
 
     import osw
     import osw_entry
 
     assert logging.getLevelName(osw.DEFAULT_LOG_LEVEL) == osw_entry._DEFAULT_LEVEL
+
+
+def _run_cli_shim_without_the_app(monkeypatch):
+    """Calls osw_entry.cli() with the typer app replaced by a no-op, so only
+    the environment setup of the shim runs."""
+    import osw.cli.main
+    import osw_entry
+
+    monkeypatch.setattr(osw.cli.main, "app", lambda: None)
+    osw_entry.cli()
+
+
+def test_the_cli_shim_defaults_to_warning(monkeypatch):
+    """The osw CLI starts at WARNING, so a successful call does not write
+    INFO records such as "Connecting to ..." to stderr (issue #242)."""
+    monkeypatch.delenv("OSW_LOG_LEVEL", raising=False)
+
+    _run_cli_shim_without_the_app(monkeypatch)
+
+    assert os.environ["OSW_LOG_LEVEL"] == "WARNING"
+
+
+def test_the_cli_shim_keeps_a_level_the_caller_set(monkeypatch):
+    """OSW_LOG_LEVEL=INFO restores the INFO records for the CLI."""
+    monkeypatch.setenv("OSW_LOG_LEVEL", "INFO")
+
+    _run_cli_shim_without_the_app(monkeypatch)
+
+    assert os.environ["OSW_LOG_LEVEL"] == "INFO"
 
 
 def test_the_helper_does_not_override_an_already_set_log_level(monkeypatch):

@@ -12,10 +12,11 @@ has already been written by the time control reaches that submodule. So the
 suppression has to happen here, outside the osw package, before osw enters
 the picture at all.
 
-The shim also hides the messages ``oold`` writes when a model class or a
-controller replaces an earlier registration for the same category (see
-``_quiet_model_registration``). Set ``OSW_LOG_MODEL_REGISTRATION=1`` to show
-them again.
+For the ``osw`` command, the shim also hides the messages ``oold`` writes
+when a model class or a controller replaces an earlier registration for the
+same category (see ``_quiet_model_registration``). Set
+``OSW_LOG_MODEL_REGISTRATION=1`` to show them again. ``osw-mcp`` keeps them:
+its stderr goes to the MCP client's log file, not to the model.
 """
 
 from __future__ import annotations
@@ -71,8 +72,10 @@ def _quiet_model_registration():
     the same categories, and oold reports each replacement as a WARNING on
     the oold.model logger. Nothing configures that logger, so Python's
     last-resort handler prints every one of them to stderr, ahead of the real
-    output of each CLI call and in the log of every MCP server start. They
-    describe the expected setup, not a problem. The filter sits on the
+    output of each CLI call. An agent that runs the CLI reads that stderr, so
+    the lines fill its context. They describe the expected setup, not a
+    problem. Only cli() calls this: the stderr of osw-mcp goes to the MCP
+    client's log file, where the lines cost no context. The filter sits on the
     oold.model logger itself, so it applies before any handler, including
     one an application adds.
     """
@@ -96,7 +99,6 @@ def cli():
 
 def mcp():
     _suppress_import_notice()
-    _quiet_model_registration()
     # Imported here, not at module level, for the same reason as in cli()
     # above: osw/__init__.py must not run before the variable is set.
     from osw.mcp.server import main

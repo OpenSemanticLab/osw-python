@@ -96,8 +96,8 @@ Importing osw also imports the model packages, and `oold` writes a WARNING to
 the `oold.model` logger whenever one of them registers a class for a category
 that another one already registered, for example `Type Category:Item:
 osw.model.entity.Item replaces opensemantic.core.v1._model.Item`. osw leaves
-these records alone in your own code. The `osw` and `osw-mcp` commands hide
-them unless `OSW_LOG_MODEL_REGISTRATION=1` is set, see
+these records alone in your own code and in the `osw-mcp` server. The `osw`
+command hides them unless `OSW_LOG_MODEL_REGISTRATION=1` is set, see
 [Where messages go](tools/configuration.md#where-messages-go).
 
 ### Collecting osw's records in your application

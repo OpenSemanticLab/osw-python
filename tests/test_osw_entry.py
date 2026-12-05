@@ -155,8 +155,8 @@ def test_the_helper_does_not_override_an_already_set_log_level(monkeypatch):
 # oold writes a WARNING to the oold.model logger whenever a model class or
 # controller replaces an earlier registration for the same category. Nothing
 # configures that logger, so Python's last-resort handler prints the records
-# to stderr. The console scripts hide them unless OSW_LOG_MODEL_REGISTRATION
-# asks for them.
+# to stderr. The osw console script hides them unless
+# OSW_LOG_MODEL_REGISTRATION asks for them. osw-mcp leaves them alone.
 REGISTRATION_MARKERS = (" replaces ", " takes precedence over ")
 
 
@@ -187,7 +187,9 @@ def test_the_osw_console_script_hides_the_model_registration_messages():
     assert _registration_lines(result.stderr) == []
 
 
-def test_the_osw_mcp_console_script_hides_the_model_registration_messages():
+def test_the_osw_mcp_console_script_keeps_the_model_registration_messages():
+    """The server's stderr goes to the MCP client's log file, not to the
+    model, so the messages cost no context there and stay as they were."""
     result = subprocess.run(
         [_console_script("osw-mcp"), "--version"],
         capture_output=True,
@@ -196,7 +198,7 @@ def test_the_osw_mcp_console_script_hides_the_model_registration_messages():
     )
 
     assert result.returncode == 0, result.stderr
-    assert _registration_lines(result.stderr) == []
+    assert _registration_lines(result.stderr) != []
 
 
 def test_the_registration_messages_return_when_the_variable_asks_for_them():

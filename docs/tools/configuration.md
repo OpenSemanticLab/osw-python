@@ -72,8 +72,9 @@ records over. See [Logging](../get-started.md#logging).
 The two adapters start at different levels when `OSW_LOG_LEVEL` is unset:
 
 - **CLI**: WARNING. A successful command writes no INFO records, such as
-  `Connecting to ...`. Set `OSW_LOG_LEVEL=INFO` or `OSW_LOG_LEVEL=DEBUG` to see
-  them, for example while debugging a command.
+  `Connecting to ...`. Pass `--log-level INFO` or `--log-level DEBUG` to see
+  them for one command, for example while debugging it, or set `OSW_LOG_LEVEL`.
+  The option overrides the variable.
 - **MCP server**: INFO. The client usually writes the server's stderr to a log
   file, not to the model.
 

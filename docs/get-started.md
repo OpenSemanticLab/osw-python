@@ -92,6 +92,11 @@ Set `OSW_LOG_LEVEL` to a level name, a level number, or `OFF` to choose the
 level before the package is imported. `OFF` silences osw everywhere, including
 in your own handlers.
 
+The `osw` command line client starts at WARNING instead of INFO, so a
+successful command writes no INFO records such as `Connecting to ...` to
+stderr. Pass `--log-level INFO` for one command, or set `OSW_LOG_LEVEL=INFO`, to
+see them. The `osw-mcp` server keeps INFO.
+
 ### Collecting osw's records in your application
 
 Configure logging the way you normally would and osw's records arrive there,

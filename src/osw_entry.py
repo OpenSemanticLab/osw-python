@@ -34,7 +34,7 @@ _DEFAULT_LEVEL = "INFO"
 #: The level the shim sets for the osw CLI. A caller, often an agent, reads
 #: the CLI's stderr together with stdout, so INFO records such as
 #: "Connecting to ..." are left out by default. OSW_LOG_LEVEL=INFO restores
-#: them.
+#: them, and the --log-level option does so for one command.
 _CLI_LEVEL = "WARNING"
 
 

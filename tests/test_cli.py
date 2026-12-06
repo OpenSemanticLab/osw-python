@@ -1095,3 +1095,63 @@ def test_entity_put_reports_the_reason_of_a_failed_store(
     assert result.exit_code == 1
     assert "move the page" in result.stderr
     assert "Property:OldName" in result.stderr
+
+
+# -- --log-level sets osw's log level for one call (issue #242) ---------------
+@pytest.fixture
+def _restore_osw_log_level():
+    """--log-level changes the level of the process-wide osw logger, so each
+    test puts the level back for the tests after it."""
+    logger = logging.getLogger("osw")
+    level, ours = logger.level, osw._level_is_ours
+    yield logger
+    logger.setLevel(level)
+    osw._level_is_ours = ours
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [("DEBUG", logging.DEBUG), ("info", logging.INFO), ("OFF", osw.OFF)],
+)
+def test_log_level_option_sets_the_osw_log_level(
+    runner, _restore_osw_log_level, value, expected
+):
+    """The flag needs no instance: --help after the command stops before a
+    connection, and the root callback has already run by then."""
+    result = runner.invoke(app, ["--log-level", value, "status", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert _restore_osw_log_level.level == expected
+
+
+def test_log_level_option_overrides_the_environment_variable(
+    runner, monkeypatch, _restore_osw_log_level
+):
+    """OSW_LOG_LEVEL is read once at import. A flag typed for one call is the
+    more specific choice, so it wins."""
+    monkeypatch.setenv("OSW_LOG_LEVEL", "WARNING")
+    _restore_osw_log_level.setLevel(logging.WARNING)
+
+    result = runner.invoke(app, ["--log-level", "DEBUG", "status", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert _restore_osw_log_level.level == logging.DEBUG
+
+
+def test_log_level_option_rejects_an_unknown_level(runner, _restore_osw_log_level):
+    level_before = _restore_osw_log_level.level
+
+    result = runner.invoke(app, ["--log-level", "LOUD", "status", "--help"])
+
+    assert result.exit_code == 2
+    assert "LOUD" in _usage_error(result)
+    assert _restore_osw_log_level.level == level_before
+
+
+def test_log_level_option_after_command_names_the_correct_form(runner):
+    result = runner.invoke(app, ["status", "--log-level", "DEBUG"])
+
+    assert result.exit_code != 0
+    combined = _usage_error(result)
+    assert "--log-level <level>" in combined
+    assert "before the command" in combined

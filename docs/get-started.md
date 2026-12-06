@@ -94,7 +94,8 @@ in your own handlers.
 
 The `osw` command line client starts at WARNING instead of INFO, so a
 successful command writes no INFO records such as `Connecting to ...` to
-stderr. Set `OSW_LOG_LEVEL=INFO` to see them. The `osw-mcp` server keeps INFO.
+stderr. Pass `--log-level INFO` for one command, or set `OSW_LOG_LEVEL=INFO`, to
+see them. The `osw-mcp` server keeps INFO.
 
 Importing osw also imports the model packages, and `oold` writes a WARNING to
 the `oold.model` logger whenever one of them registers a class for a category

@@ -590,25 +590,70 @@ def test_label_the_locale_encoding_cannot_represent_is_written_not_raised(
 # do (mcp-surface disk access is limited to the configured files_dir, by bare
 # file name); they are exercised here rather than in
 # tests/test_service_ops_files.py.
+OSW_ID_TXT = "OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt"
+NAME_AND_ID_TXT = "My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt"
+
+
+def _download_with_mode(runner, monkeypatch, tmp_path, stored_name, *extra):
+    fake_osw, _page = _fake_osw_with_page(exists=True)
+    fake_osw.load_entity.return_value.name = stored_name
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+    wf = MagicMock()
+    wf.title = OSW_ID_TXT
+    wf.get.return_value = io.BytesIO(b"hello world")
+    monkeypatch.setattr("osw.cli.ops.WikiFileController", MagicMock(return_value=wf))
+    return runner.invoke(
+        app,
+        [
+            "file",
+            "download",
+            f"File:{OSW_ID_TXT}",
+            "--target-dir",
+            str(tmp_path),
+            *extra,
+        ],
+    )
+
+
 def test_download_file_writes_to_tmp_path(
     runner, configured_env, monkeypatch, tmp_path
 ):
-    fake_osw, _page = _fake_osw_with_page(exists=True)
-    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+    """The default mode is name_and_osw_id."""
+    result = _download_with_mode(runner, monkeypatch, tmp_path, "My_textfile")
 
-    wf = MagicMock()
-    wf.title = "OSWabc123.txt"
-    wf.get.return_value = io.BytesIO(b"hello world")
-    monkeypatch.setattr("osw.cli.ops.WikiFileController", MagicMock(return_value=wf))
+    assert result.exit_code == 0, result.stderr
+    assert (tmp_path / NAME_AND_ID_TXT).read_bytes() == b"hello world"
 
-    result = runner.invoke(
-        app,
-        ["file", "download", "File:OSWabc123.txt", "--target-dir", str(tmp_path)],
+
+@pytest.mark.parametrize(
+    "mode, expected",
+    [
+        ("osw_id", OSW_ID_TXT),
+        ("name", "My_textfile.txt"),
+        ("name_and_osw_id", NAME_AND_ID_TXT),
+    ],
+)
+def test_download_file_filename_mode(
+    runner, configured_env, monkeypatch, tmp_path, mode, expected
+):
+    result = _download_with_mode(
+        runner, monkeypatch, tmp_path, "My_textfile", "--filename-mode", mode
     )
 
     assert result.exit_code == 0, result.stderr
-    written = tmp_path / "OSWabc123.txt"
-    assert written.read_bytes() == b"hello world"
+    assert (tmp_path / expected).read_bytes() == b"hello world"
+
+
+@pytest.mark.parametrize("mode", ["name", "name_and_osw_id"])
+def test_download_file_without_stored_name_uses_osw_id(
+    runner, configured_env, monkeypatch, tmp_path, mode
+):
+    result = _download_with_mode(
+        runner, monkeypatch, tmp_path, None, "--filename-mode", mode
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert (tmp_path / OSW_ID_TXT).read_bytes() == b"hello world"
 
 
 def test_download_file_missing_page_raises_not_found(
@@ -1157,3 +1202,91 @@ def test_log_level_option_after_command_names_the_correct_form(runner):
     combined = _usage_error(result)
     assert "--log-level <level>" in combined
     assert "before the command" in combined
+
+
+# -- upload: the local file name decides the page ----------------------------------
+def _upload(runner, monkeypatch, tmp_path, file_name, *extra, page_exists=True):
+    fake_osw, _page = _fake_osw_with_page(exists=page_exists)
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+    src = tmp_path / file_name
+    src.write_bytes(b"binarydata")
+    wf = MagicMock()
+    wf.namespace = "File"
+    wf.title = "OSWxyz.png"
+    wf.url = "https://wiki.example.org/wiki/File:OSWxyz.png"
+    factory = MagicMock(return_value=wf)
+    monkeypatch.setattr("osw.cli.ops.WikiFileController", factory)
+    result = runner.invoke(app, ["file", "upload", str(src), *extra])
+    assert result.exit_code == 0, result.stderr
+    return factory.call_args.kwargs
+
+
+def test_upload_name_and_osw_id_file_name(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    kwargs = _upload(runner, monkeypatch, tmp_path, NAME_AND_ID_TXT)
+
+    assert kwargs["title"] == OSW_ID_TXT
+    assert kwargs["namespace"] == "File"
+    assert kwargs["name"] == "My_textfile"
+    assert str(kwargs["uuid"]) == "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
+
+
+def test_upload_osw_id_file_name_of_existing_page(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    kwargs = _upload(runner, monkeypatch, tmp_path, OSW_ID_TXT, page_exists=True)
+
+    assert kwargs["title"] == OSW_ID_TXT
+    assert "uuid" not in kwargs and "name" not in kwargs
+
+
+def test_upload_osw_id_file_name_creates_missing_page(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    kwargs = _upload(runner, monkeypatch, tmp_path, OSW_ID_TXT, page_exists=False)
+
+    assert kwargs["title"] == OSW_ID_TXT
+    assert str(kwargs["uuid"]) == "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
+    assert "name" not in kwargs  # the local file name is used
+
+
+def test_upload_plain_file_name_creates_new_page(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    kwargs = _upload(runner, monkeypatch, tmp_path, "photo.png")
+
+    assert kwargs == {"osw": kwargs["osw"]}
+
+
+def test_upload_explicit_title_and_name_win(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    kwargs = _upload(
+        runner,
+        monkeypatch,
+        tmp_path,
+        NAME_AND_ID_TXT,
+        "--target-title",
+        "File:OSWother.txt",
+        "--name",
+        "mine.txt",
+    )
+
+    assert kwargs["title"] == "OSWother.txt"
+    assert "uuid" not in kwargs and "name" not in kwargs
+
+
+def test_upload_plain_file_name_stores_the_name_without_its_extension():
+    """Intentional: the controller stores 'photo' for 'photo.png', not the full name."""
+    from unittest.mock import MagicMock as _MM
+
+    from osw.controller.file.wiki import WikiFileController
+    from osw.core import OSW
+
+    osw_mock = _MM(spec=OSW)
+    osw_mock.site = _MM()
+    wf = WikiFileController(osw=osw_mock)
+    wf._init("photo.png", ".png")
+
+    assert wf.name == "photo"

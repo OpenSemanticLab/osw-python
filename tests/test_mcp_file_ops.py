@@ -818,3 +818,192 @@ def test_model_file_resource_oserror_leaks_no_path(monkeypatch, tmp_path, model_
 
     assert "Permission denied" in str(exc_info.value)
     assert str(tmp_path) not in str(exc_info.value)
+
+
+# -- filename_mode and the file name parsing ------------------------------------------
+OSW_ID_TXT = "OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt"
+NAME_AND_ID_TXT = "My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt"
+
+
+def _download_ctx(files_path, stored_name):
+    ctx = _ctx(files_path)
+    ctx.osw.load_entity.return_value.name = stored_name
+    return ctx
+
+
+def test_download_default_mode_is_name_and_osw_id(wf_factory, files_path):
+    wf_factory.stream = _stream(b"x")
+
+    result = files_dir.download_file_to_dir(
+        _download_ctx(files_path, "My_textfile"), f"File:{OSW_ID_TXT}"
+    )
+
+    assert result["file_name"] == NAME_AND_ID_TXT
+    assert (files_path / NAME_AND_ID_TXT).read_bytes() == b"x"
+    assert str(files_path) not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "mode, expected",
+    [
+        ("osw_id", OSW_ID_TXT),
+        ("name", "My_textfile.txt"),
+        ("name_and_osw_id", NAME_AND_ID_TXT),
+    ],
+)
+def test_download_filename_mode(wf_factory, files_path, mode, expected):
+    wf_factory.stream = _stream(b"x")
+
+    result = files_dir.download_file_to_dir(
+        _download_ctx(files_path, "My_textfile"),
+        f"File:{OSW_ID_TXT}",
+        filename_mode=mode,
+    )
+
+    assert result["file_name"] == expected
+    assert (files_path / expected).exists()
+
+
+@pytest.mark.parametrize("mode", ["name", "name_and_osw_id"])
+def test_download_without_stored_name_uses_osw_id(wf_factory, files_path, mode):
+    wf_factory.stream = _stream(b"x")
+
+    result = files_dir.download_file_to_dir(
+        _download_ctx(files_path, None), f"File:{OSW_ID_TXT}", filename_mode=mode
+    )
+
+    assert result["file_name"] == OSW_ID_TXT
+
+
+def test_download_explicit_file_name_wins_over_mode(wf_factory, files_path):
+    wf_factory.stream = _stream(b"x")
+
+    result = files_dir.download_file_to_dir(
+        _download_ctx(files_path, "My_textfile"),
+        f"File:{OSW_ID_TXT}",
+        file_name="renamed.txt",
+        filename_mode="name",
+    )
+
+    assert result["file_name"] == "renamed.txt"
+
+
+def test_download_unknown_filename_mode_is_invalid_input(wf_factory, files_path):
+    with pytest.raises(errors.InvalidInput, match="filename_mode"):
+        files_dir.download_file_to_dir(
+            _download_ctx(files_path, "x"), f"File:{OSW_ID_TXT}", filename_mode="bogus"
+        )
+
+
+def _upload_kwargs(files_path, file_name, *, page_exists=True, **params):
+    ctx = _ctx(files_path)
+    _set_page_exists(ctx, page_exists)
+    (files_path / file_name).write_bytes(b"data")
+    factory = MagicMock(side_effect=lambda **kw: MagicMock(namespace="File", title="t"))
+    files_dir.WikiFileController = factory
+    result = files_dir.upload_file_from_dir(ctx, file_name, **params)
+    assert str(files_path) not in json.dumps(result, default=str)
+    return factory.call_args.kwargs
+
+
+@pytest.fixture
+def _restore_wf(monkeypatch):
+    monkeypatch.setattr(files_dir, "WikiFileController", files_dir.WikiFileController)
+
+
+def test_upload_name_and_osw_id_file_name(_restore_wf, files_path):
+    kwargs = _upload_kwargs(files_path, NAME_AND_ID_TXT)
+
+    assert kwargs["title"] == OSW_ID_TXT
+    assert kwargs["namespace"] == "File"
+    assert kwargs["name"] == "My_textfile"
+    assert str(kwargs["uuid"]) == "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
+
+
+def test_upload_osw_id_file_name_of_existing_page(_restore_wf, files_path):
+    kwargs = _upload_kwargs(files_path, OSW_ID_TXT, page_exists=True)
+
+    assert kwargs["title"] == OSW_ID_TXT
+    assert "uuid" not in kwargs and "name" not in kwargs
+
+
+def test_upload_osw_id_file_name_creates_missing_page(_restore_wf, files_path):
+    kwargs = _upload_kwargs(files_path, OSW_ID_TXT, page_exists=False)
+
+    assert kwargs["title"] == OSW_ID_TXT
+    assert str(kwargs["uuid"]) == "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
+    assert "name" not in kwargs
+
+
+def test_upload_osw_id_file_name_with_explicit_name(_restore_wf, files_path):
+    ctx = _ctx(files_path)
+    _set_page_exists(ctx, False)
+    (files_path / OSW_ID_TXT).write_bytes(b"data")
+    wf = MagicMock(namespace="File", title="t")
+    files_dir.WikiFileController = MagicMock(return_value=wf)
+
+    files_dir.upload_file_from_dir(ctx, OSW_ID_TXT, name="mine.txt")
+
+    assert wf.put.call_args.args[0].name == "mine.txt"
+
+
+def test_upload_plain_file_name_creates_new_page(_restore_wf, files_path):
+    kwargs = _upload_kwargs(files_path, "photo.png")
+
+    assert set(kwargs) == {"osw"}
+
+
+def test_upload_explicit_title_and_name_win(_restore_wf, files_path):
+    kwargs = _upload_kwargs(
+        files_path, NAME_AND_ID_TXT, title="File:OSWother.txt", name="mine.txt"
+    )
+
+    assert kwargs["title"] == "OSWother.txt"
+    assert "uuid" not in kwargs and "name" not in kwargs
+
+
+def test_new_parameter_names_are_not_path_like():
+    import inspect
+
+    from osw.service.registry import PATH_LIKE_NAMES
+
+    for op in ("download_file_to_dir", "upload_file_from_dir"):
+        params = set(inspect.signature(REGISTRY[op].fn).parameters)
+        assert "filename_mode" in params or op == "upload_file_from_dir"
+        assert not params & PATH_LIKE_NAMES
+
+
+def test_upload_plain_file_name_stores_the_name_without_its_extension():
+    """Intentional: the controller stores 'photo' for 'photo.png', not the full name."""
+    from unittest.mock import MagicMock as _MM
+
+    from osw.controller.file.wiki import WikiFileController
+    from osw.core import OSW
+
+    osw_mock = _MM(spec=OSW)
+    osw_mock.site = _MM()
+    wf = WikiFileController(osw=osw_mock)
+    wf._init("photo.png", ".png")
+
+    assert wf.name == "photo"
+
+
+def test_download_invalid_filename_mode_is_rejected_with_file_name(
+    wf_factory, files_path
+):
+    with pytest.raises(errors.InvalidInput, match="filename_mode"):
+        files_dir.download_file_to_dir(
+            _ctx(files_path),
+            "File:OSWabc.txt",
+            file_name="x.txt",
+            filename_mode="bogus",
+        )
+
+
+def test_download_missing_page_does_not_look_up_the_name(wf_factory, files_path):
+    ctx = _ctx(files_path)
+    _set_page_exists(ctx, False)
+
+    with pytest.raises(errors.NotFound):
+        files_dir.download_file_to_dir(ctx, "File:OSWabc.txt")
+    ctx.osw.load_entity.assert_not_called()

@@ -14,6 +14,7 @@ from typing import Optional
 
 from osw.controller.file.wiki import WikiFileController
 from osw.core import OverwriteOptions
+from osw.wtsite import WtSite
 
 
 class _RenamedFile:
@@ -31,6 +32,17 @@ class _RenamedFile:
 
     def __getattr__(self, item):
         return getattr(self._fh, item)
+
+
+def page_exists(osw, full_title: str) -> bool:
+    """Tell whether the wiki page ``full_title`` exists."""
+    return osw.site.get_page(WtSite.GetPageParam(titles=[full_title])).pages[0].exists
+
+
+def stored_name(osw, full_title: str) -> Optional[str]:
+    """The name stored in the JSON data of a file page, None if there is none."""
+    name = getattr(osw.load_entity(full_title), "name", None)
+    return name if isinstance(name, str) and name else None
 
 
 def download_to_file(wf: WikiFileController, dest_path: Path) -> None:

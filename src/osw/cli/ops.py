@@ -29,7 +29,18 @@ from typing import Optional
 from osw.controller.file.wiki import WikiFileController
 from osw.service import config, errors
 from osw.service.context import Context
-from osw.service.filetransfer import download_to_file, upload_from_file
+from osw.service.filenames import (
+    FilenameMode,
+    build_target_fn,
+    coerce_filename_mode,
+    plan_upload,
+)
+from osw.service.filetransfer import (
+    download_to_file,
+    page_exists,
+    stored_name,
+    upload_from_file,
+)
 from osw.service.ledger import LedgerRecord
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
@@ -59,12 +70,16 @@ def download_file(
     title: str,
     target_dir: Optional[str] = None,
     overwrite: bool = False,
+    filename_mode: str = FilenameMode.name_and_osw_id.value,
 ) -> dict:
     """Download a wiki file to the local filesystem.
 
-    ``title`` is a full ``File:`` page title. Streams the file in chunks so a
+    ``title`` is a full ``File:`` page title. ``filename_mode`` decides the
+    local file name: ``name_and_osw_id`` (the default), ``name`` or ``osw_id``.
+    Without a stored name the OSW-ID form is used. Streams the file in chunks so a
     large file never lands in memory at once.
     """
+    mode = coerce_filename_mode(filename_mode)
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
@@ -72,7 +87,12 @@ def download_file(
     wf = _file_controller(ctx, title)
     dest_dir = Path(target_dir) if target_dir else Path.cwd()
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = dest_dir / wf.title
+    local_name = build_target_fn(
+        mode,
+        wf.title,
+        None if mode == FilenameMode.osw_id else stored_name(ctx.osw, title),
+    )
+    dest_path = dest_dir / local_name
     if dest_path.exists() and not overwrite:
         raise FileExistsError(
             f"'{dest_path}' already exists. Pass --overwrite to replace it."
@@ -100,15 +120,22 @@ def upload_file(
     """Upload a local file to the wiki as a WikiFile page.
 
     ``source_path`` is a path on the local disk. ``target_title`` is an
-    optional full ``File:`` page title (otherwise auto-generated). Records
-    the created page in the provenance ledger.
+    optional full ``File:`` page title. Without it the file name decides the
+    page: ``<name>_<OSW-ID><suffixes>`` goes to the page of that OSW-ID and
+    stores ``<name>``; ``<OSW-ID><suffixes>`` goes to the page of that OSW-ID
+    (created when it does not exist, named after the file); any other name
+    creates a page with a new OSW-ID. ``name`` sets the stored name and wins
+    over the file name. Records the created page in the provenance ledger.
     """
     src = Path(source_path)
     if not src.is_file():
         raise errors.NotFound(f"Local file '{source_path}' does not exist.")
 
-    wf = _file_controller(ctx, target_title)
-    upload_from_file(wf, src, name, overwrite)
+    plan = plan_upload(
+        src.name, target_title, name, lambda full: page_exists(ctx.osw, full)
+    )
+    wf = WikiFileController(osw=ctx.osw, **plan.controller_kwargs)
+    upload_from_file(wf, src, plan.upload_name, overwrite)
 
     return {
         "title": f"{wf.namespace}:{wf.title}",

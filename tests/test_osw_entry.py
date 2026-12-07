@@ -143,12 +143,20 @@ def test_the_level_the_mcp_shim_sets_is_osws_own_default():
 
 def _run_cli_shim_without_the_app(monkeypatch):
     """Calls osw_entry.cli() with the typer app replaced by a no-op, so only
-    the environment setup of the shim runs."""
+    the environment setup of the shim runs. The filter cli() installs on the
+    oold.model logger is removed again, so later tests see the logger as it was."""
+    import logging
+
     import osw.cli.main
     import osw_entry
 
+    logger = logging.getLogger("oold.model")
+    before = list(logger.filters)
     monkeypatch.setattr(osw.cli.main, "app", lambda: None)
-    osw_entry.cli()
+    try:
+        osw_entry.cli()
+    finally:
+        logger.filters[:] = before
 
 
 def test_the_cli_shim_defaults_to_warning(monkeypatch):

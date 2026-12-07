@@ -121,6 +121,12 @@ def test_count_stays_when_it_differs_from_the_list_length():
     assert compact.compact_result("search_titles", result) == result
 
 
+def test_model_files_count_compared_with_files():
+    files = [{"name": "entity.py", "size": 1, "uri": "osw-model://entity.py"}]
+    result = {"files": files, "count": 1}
+    assert compact.compact_result("list_model_files", result) == {"files": files}
+
+
 def test_sparql_count_compared_with_bindings():
     result = {"vars": ["s"], "bindings": [{}], "count": 1, "truncated": False}
     assert compact.compact_result("sparql_query", result) == {

@@ -204,7 +204,7 @@ host path.
   access to the other files in the directory of the generated model: the JSON
   schemas that were fetched for it (`<schema name>.json`) and `entity.py`.
   `list_model_files` returns the name, the size in bytes and the resource uri of
-  each regular file, sorted by name, and a count. Subdirectories and compiled
+  each regular file, sorted by name. Subdirectories and compiled
   files are not listed. The resource returns the text of one file as
   `text/plain`; `file_name` is a bare name, percent-encoded. The content is the
   copy held by the server process, so in Docker it is the copy inside the

@@ -170,18 +170,23 @@ def write_file_text(
     content: str,
     name: Optional[str] = None,
     overwrite: bool = True,
+    overwrite_meta: Optional[bool] = None,
 ) -> dict:
     """Write text content to a wiki file page, creating or overwriting it.
 
     ``title`` is a full ``File:`` page title. ``name`` sets the uploaded
     file's base name (defaults to the bare filename portion of ``title``).
-    Records the page in the provenance ledger.
+    On an existing page, overwrite=false refuses the write. overwrite_meta
+    decides whether the name and label are replaced (default: follows
+    overwrite); with overwrite_meta=false the write is refused when the name
+    or label would change. Records the page in the provenance ledger.
     """
     wf = _file_controller(ctx, title)
     stream = BytesIO(content.encode("utf-8"))
     stream.name = name or title_from_full_title(title)
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
-    wf.put(stream, overwrite=overwrite_opt)
+    kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
+    wf.put(stream, overwrite=overwrite_opt, **kwargs)
     return {
         "title": f"{wf.namespace}:{wf.title}",
         "url": wf.url,
@@ -202,6 +207,7 @@ def upload_file_content(
     content_base64: str,
     name: Optional[str] = None,
     overwrite: bool = True,
+    overwrite_meta: Optional[bool] = None,
 ) -> dict:
     """Upload binary content, given as base64, to a wiki file page.
 
@@ -210,8 +216,11 @@ def upload_file_content(
     upload_file_from_dir (available when the operator configured
     OSW_FILES_DIR). ``title`` is a full ``File:`` page title. ``name`` sets
     the uploaded file's base name (defaults to the bare filename portion of
-    ``title``). The base64 text must not contain line breaks. The decoded size is limited by OSW_MAX_FILE_BYTES. Records the
-    page in the provenance ledger.
+    ``title``). The base64 text must not contain line breaks. The decoded size is limited by OSW_MAX_FILE_BYTES. On an
+    existing page, overwrite=false refuses the upload. overwrite_meta decides
+    whether the name and label are replaced (default: follows overwrite); with
+    overwrite_meta=false the upload is refused when the name or label would
+    change. Records the page in the provenance ledger.
     """
     cap = ctx.settings.max_file_bytes
     if len(content_base64) * 3 // 4 > cap + 3:
@@ -235,7 +244,8 @@ def upload_file_content(
     stream = BytesIO(data)
     stream.name = name or title_from_full_title(title)
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
-    wf.put(stream, overwrite=overwrite_opt)
+    kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
+    wf.put(stream, overwrite=overwrite_opt, **kwargs)
     return {
         "title": f"{wf.namespace}:{wf.title}",
         "url": wf.url,

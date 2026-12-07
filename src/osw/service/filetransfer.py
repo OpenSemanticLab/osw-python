@@ -48,13 +48,20 @@ def download_to_file(wf: WikiFileController, dest_path: Path) -> None:
 
 
 def upload_from_file(
-    wf: WikiFileController, src: Path, name: Optional[str], overwrite: bool
+    wf: WikiFileController,
+    src: Path,
+    name: Optional[str],
+    overwrite: bool,
+    overwrite_meta: Optional[bool] = None,
 ) -> None:
     """Upload the local file ``src`` through ``wf``.
 
     ``name`` sets the uploaded file's base name (default: ``src.name``).
+    ``overwrite_meta`` is passed on to ``WikiFileController.put()`` and left
+    out when unset, so it follows ``overwrite``.
     """
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     with open(src, "rb") as fh:
         stream = _RenamedFile(fh, name or src.name)
-        wf.put(stream, overwrite=overwrite_opt)
+        kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
+        wf.put(stream, overwrite=overwrite_opt, **kwargs)

@@ -96,19 +96,24 @@ def upload_file(
     target_title: Optional[str] = None,
     name: Optional[str] = None,
     overwrite: bool = True,
+    overwrite_meta: Optional[bool] = None,
 ) -> dict:
     """Upload a local file to the wiki as a WikiFile page.
 
     ``source_path`` is a path on the local disk. ``target_title`` is an
-    optional full ``File:`` page title (otherwise auto-generated). Records
-    the created page in the provenance ledger.
+    optional full ``File:`` page title (otherwise auto-generated). On an
+    existing page, ``overwrite=false`` refuses the upload. ``overwrite_meta``
+    decides whether the name and label are replaced (default: follows
+    ``overwrite``); with ``overwrite_meta=false`` the upload is refused when
+    the name or label would change. The page keeps its uuid. Records the
+    created page in the provenance ledger.
     """
     src = Path(source_path)
     if not src.is_file():
         raise errors.NotFound(f"Local file '{source_path}' does not exist.")
 
     wf = _file_controller(ctx, target_title)
-    upload_from_file(wf, src, name, overwrite)
+    upload_from_file(wf, src, name, overwrite, overwrite_meta)
 
     return {
         "title": f"{wf.namespace}:{wf.title}",

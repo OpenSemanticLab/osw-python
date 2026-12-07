@@ -482,7 +482,7 @@ def test_upload_from_dir_missing_file_is_a_not_found_dict(wf_factory, files_path
 def test_upload_from_dir_oserror_leaks_no_path(monkeypatch, wf_factory, files_path):
     (files_path / "a.bin").write_bytes(b"x")
 
-    def _boom(wf, src, name, overwrite):
+    def _boom(wf, src, name, overwrite, overwrite_meta):
         raise PermissionError(13, "Permission denied", str(files_path / "a.bin"))
 
     monkeypatch.setattr(files_dir, "upload_from_file", _boom)

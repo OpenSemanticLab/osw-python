@@ -227,6 +227,25 @@ host path.
   size, never a path. `download_file_to_dir` refuses to replace an existing file
   unless `overwrite=true`, and it stays available in read-only mode because it
   writes nothing to the wiki. `upload_file_from_dir` is a wiki write.
+- **Existing pages (`upload_file_content`, `upload_file_from_dir`,
+  `write_file_text`):** the tools take `overwrite` (default `true`) and
+  `overwrite_meta` (default: follows `overwrite`). The page keeps its uuid, and
+  every check runs before any byte is sent.
+  - `overwrite=false` on an existing page is refused with an error that says to
+    use `overwrite=true`. Before this change, `overwrite=false` still replaced
+    the file bytes, so it no longer does that.
+  - `overwrite=false` together with `overwrite_meta=true` contradicts itself
+    and is refused. The error names both flags.
+  - `overwrite=true` with `overwrite_meta` unset replaces the file and the
+    metadata (name and label).
+  - `overwrite=true` with `overwrite_meta=false` replaces the file and keeps
+    the stored name and label. If the upload would set a different name or
+    label it is refused, and the error names the stored and the new values and
+    suggests `overwrite_meta=true`.
+  - A page that does not exist yet is created. Its uuid is read from the title
+    when the title is an OSW-ID, otherwise it is generated. The label defaults
+    to the file name, for example `photo.png`.
+  Errors and results never contain a path.
 
 ```json
 "env": {

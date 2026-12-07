@@ -25,7 +25,7 @@ environment; a real environment variable wins over the same name in a file.
    ignored and the run continues.
 3. No credential file.
 
-**Source report.** Both adapters write to stderr before connecting. The first
+**Source report.** Both adapters can write a report to stderr before connecting. The first
 line is labelled `credential file` when a file was found:
 
 - `<path> (from the OSW_CRED_FILEPATH environment variable)`
@@ -42,8 +42,8 @@ and `credentials` when none was:
 The second line is labelled `env file`. Which lines appear depends on the
 adapter:
 
-- **CLI**: the first line only. `--verbose`, or a command that fails, adds
-  the second.
+- **CLI**: neither for a command that succeeds. `--verbose` prints both, and
+  a command that fails prints both before its error message.
 - **MCP server**: neither, since its sources are fixed in the server entry.
   `OSW_VERBOSE=true` prints both, and a failed start prints both regardless.
 

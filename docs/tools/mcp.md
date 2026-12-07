@@ -241,7 +241,8 @@ host path.
   - `overwrite=true` with `overwrite_meta=false` replaces the file and keeps
     the stored name and label. If the upload would set a different name or
     label it is refused, and the error names the stored and the new values and
-    suggests `overwrite_meta=true`.
+    suggests `overwrite_meta=true`. A label that is not given does not count
+    as a different label; see Labels below.
   - A page that does not exist yet is created. Its uuid is read from the title
     when the title is an OSW-ID, otherwise it is generated. The label defaults
     to the file name, for example `photo.png`.
@@ -253,9 +254,9 @@ host path.
     replaces the default label (the file name) and counts as the new label in
     the rules above, so with `overwrite_meta=false` a label that differs from
     the stored one is refused before anything is uploaded.
-    When no label is given, the stored label is kept and never causes a
-    refusal. When the page has no label, or only the placeholder "Unnamed
-    file", the file name is used as the label.
+    With `overwrite_meta=false` and no label given, the stored label is kept
+    and never causes a refusal. When the page has no label, or only the
+    placeholder "Unnamed file", the file name is used as the label.
   Errors and results never contain a path.
 
 ```json

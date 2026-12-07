@@ -651,6 +651,39 @@ def test_download_file_with_the_real_controller_writes_the_file(
     assert (tmp_path / "OSWabc123.txt").read_bytes() == b"hello"
 
 
+def test_download_file_builds_the_controller_from_the_page_jsondata(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    """The page the existence check read carries the name and meta of the file."""
+    fake_osw, page = _fake_osw_with_page(exists=True)
+    page.get_slot_content.return_value = {
+        "uuid": "527e1d74-18cd-4074-bdaf-38b52d33ab3f",
+        "name": "TestFile",
+        "meta": {"wiki_page": {"title": "OSWabc123.txt", "namespace": "File"}},
+    }
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+
+    wf = MagicMock()
+    wf.title = "OSWabc123.txt"
+    wf.get.return_value = io.BytesIO(b"hello")
+    controller_class = MagicMock(return_value=wf)
+    monkeypatch.setattr("osw.cli.ops.WikiFileController", controller_class)
+
+    result = runner.invoke(
+        app,
+        ["file", "download", "File:OSWabc123.txt", "--target-dir", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    kwargs = controller_class.call_args.kwargs
+    assert kwargs["name"] == "TestFile"
+    assert kwargs["uuid"] == "527e1d74-18cd-4074-bdaf-38b52d33ab3f"
+    assert kwargs["title"] == "OSWabc123.txt"
+    assert kwargs["namespace"] == "File"
+    # The file is still saved under its title, the OSW-ID
+    assert (tmp_path / "OSWabc123.txt").read_bytes() == b"hello"
+
+
 def test_download_file_missing_page_raises_not_found(
     runner, configured_env, monkeypatch, tmp_path
 ):

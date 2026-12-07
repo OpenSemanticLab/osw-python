@@ -330,8 +330,13 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 wf_params["uuid"] = get_uuid_from_osw_id(self.title)
             except ValueError:
                 pass  # not an OSW-ID: keep the generated uuid
-        if page_existed and not keep_meta:
-            se_params.setdefault("overwrite", OverwriteOptions.true)
+        if page_existed:
+            # Also when metadata is kept: the entity already carries the stored
+            # name and label, so this only writes the values the page lacks.
+            if keep_meta:
+                se_params["overwrite"] = OverwriteOptions.true
+            else:
+                se_params.setdefault("overwrite", OverwriteOptions.true)
         # Upload before storing the entity: MediaWiki offers no transaction
         # across the two writes, so one of them can be left standing. A file
         # page without metadata is visibly incomplete, while metadata without a

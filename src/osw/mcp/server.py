@@ -24,6 +24,7 @@ from mcp.types import INVALID_PARAMS, ToolAnnotations
 
 import osw
 import osw.service.ops
+from osw.mcp.compact import compact_tool, describe
 from osw.service import config, errors
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
@@ -63,6 +64,12 @@ files beside it, the JSON schemas fetched for the model, and each is read as
 the resource osw-model://{file_name} (a bare, percent-encoded file name; also
 capped by OSW_MAX_CHARS). The server never accepts or returns host filesystem
 paths.
+
+Tool results are compact JSON. A result does not repeat the arguments of the
+call, e.g. the title or category you passed. "truncated" appears only when it
+is true, and "count" only when it differs from the number of returned items.
+A tool description names any other field its result leaves out. The `osw`
+CLI, with --json, returns the complete result.
 """
 
 
@@ -115,7 +122,7 @@ def tool_kwargs(op: Operation, settings: Settings) -> dict[str, Any]:
     """Keyword arguments for ``mcp.tool(...)`` for one operation."""
     return {
         "name": op.name,
-        "description": inspect.getdoc(op.fn),
+        "description": describe(op.name, inspect.getdoc(op.fn)),
         "annotations": _annotations(op),
         "meta": _meta(op, settings),
     }
@@ -179,7 +186,7 @@ def _build_server(report: Optional[TextIO] = None) -> tuple[MCPServer, Context]:
     for op in iter_operations(
         surface="mcp", include_writes=not settings.read_only, settings=settings
     ):
-        mcp.tool(**tool_kwargs(op, settings))(bind(op, ctx))
+        mcp.tool(**tool_kwargs(op, settings))(compact_tool(op.name, bind(op, ctx)))
     _register_resources(mcp, ctx)
     return mcp, ctx
 

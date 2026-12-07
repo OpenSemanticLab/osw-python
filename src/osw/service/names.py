@@ -53,7 +53,6 @@ def resolve_bare_name(root: Path, file_name: str) -> Path:
         raise errors.InvalidInput(f"{shown} cannot be resolved.") from None
     if candidate_parent != root_resolved:
         raise errors.InvalidInput(
-            f"{shown} does not resolve to a file directly inside the "
-            "directory."
+            f"{shown} does not resolve to a file directly inside the directory."
         )
     return candidate

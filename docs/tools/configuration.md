@@ -25,7 +25,7 @@ environment; a real environment variable wins over the same name in a file.
    ignored and the run continues.
 3. No credential file.
 
-**Source report.** Both adapters write to stderr before connecting. The first
+**Source report.** Both adapters can write a report to stderr before connecting. The first
 line is labelled `credential file` when a file was found:
 
 - `<path> (from the OSW_CRED_FILEPATH environment variable)`
@@ -42,8 +42,8 @@ and `credentials` when none was:
 The second line is labelled `env file`. Which lines appear depends on the
 adapter:
 
-- **CLI**: the first line only. `--verbose`, or a command that fails, adds
-  the second.
+- **CLI**: neither for a command that succeeds. `--verbose` prints both, and
+  a command that fails prints both before its error message.
 - **MCP server**: neither, since its sources are fixed in the server entry.
   `OSW_VERBOSE=true` prints both, and a failed start prints both regardless.
 
@@ -68,6 +68,27 @@ with the records of the library itself. A failed connection check and an
 unreadable provenance ledger are reported that way. `OSW_LOG_LEVEL` sets how
 much of it appears, and an application that configures logging itself takes the
 records over. See [Logging](../get-started.md#logging).
+
+The two adapters start at different levels when `OSW_LOG_LEVEL` is unset:
+
+- **CLI**: WARNING. A successful command writes no INFO records, such as
+  `Connecting to ...`. Pass `--log-level INFO` or `--log-level DEBUG` to see
+  them for one command, for example while debugging it, or set `OSW_LOG_LEVEL`.
+  The option overrides the variable.
+- **MCP server**: INFO. The client usually writes the server's stderr to a log
+  file, not to the model.
+
+The `osw` command hides one kind of message from the `oold`
+package: the `Type ... replaces ...` and `Controller ... takes precedence over
+...` lines. `oold` writes one of them whenever an installed model package
+registers a class or controller for a category that another package already
+registered. They describe the expected setup, not a problem. An agent that
+runs the command reads its stderr, so the lines would fill its context. Set
+`OSW_LOG_MODEL_REGISTRATION=1` in the environment of the command to show them
+again. `osw-mcp` does not hide them: its stderr goes to the log file of the MCP
+client, not to the model. The variable is read from the process environment when the command
+starts, not from a `.env` file. Every other message of `oold` still appears.
+A plain `import osw` in your own code is not affected.
 
 Both kinds of message are written to stderr, never to stdout. The MCP server
 speaks JSON-RPC over stdout, and the CLI writes its `--json` output there, so

@@ -51,13 +51,11 @@ def list_model_files(ctx: Context) -> dict:
     try:
         for entry in directory.iterdir():
             if entry.suffix != ".pyc" and entry.is_file():
-                files.append(
-                    {
-                        "name": entry.name,
-                        "size": entry.stat().st_size,
-                        "uri": "osw-model://" + quote(entry.name, safe=""),
-                    }
-                )
+                files.append({
+                    "name": entry.name,
+                    "size": entry.stat().st_size,
+                    "uri": "osw-model://" + quote(entry.name, safe=""),
+                })
     except OSError as exc:
         kind = exc.strerror or type(exc).__name__
         raise errors.FileAccessError(

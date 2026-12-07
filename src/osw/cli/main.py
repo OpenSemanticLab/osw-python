@@ -11,6 +11,7 @@ given invocation is built lazily, inside each command's callback, so
 from __future__ import annotations
 
 import inspect
+import io
 import sys
 from typing import Any, Optional, get_type_hints
 
@@ -18,13 +19,15 @@ import click
 import typer
 from typer.core import TyperCommand, TyperGroup
 
+import osw
+
 # Registers the CLI-only, path-taking operations (file download/upload, ledger
 # path). Imported here -- and nowhere in osw.mcp -- so a path-taking operation
 # can never reach the MCP registry.
 import osw.cli.ops
 
 # Registers every operation in osw.service.registry.REGISTRY as a side effect.
-import osw.service.ops  # noqa: F401
+import osw.service.ops
 from osw.service import config, errors
 from osw.service.context import Context, Policy
 from osw.service.errors import OpError
@@ -91,6 +94,11 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+#: The values --log-level accepts. They are the names osw._parse_level maps,
+#: without the number form and the aliases of OFF.
+_LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "OFF"]
+
+
 @app.callback()
 def _callback(
     ctx: typer.Context,
@@ -115,7 +123,19 @@ def _callback(
         False, "--read-only", help="Refuse write operations."
     ),
     verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Show full tracebacks on unexpected errors."
+        False,
+        "--verbose",
+        "-v",
+        help="Show full tracebacks and the configuration source report.",
+    ),
+    log_level: Optional[str] = typer.Option(
+        None,
+        "--log-level",
+        metavar="LEVEL",
+        click_type=click.Choice(_LOG_LEVELS, case_sensitive=False),
+        help="Log level of osw for this command: DEBUG, INFO, WARNING, ERROR, "
+        "CRITICAL or OFF. Overrides OSW_LOG_LEVEL, which defaults to WARNING "
+        "for the CLI.",
     ),
 ) -> None:
     """osw: command-line access to an OpenSemanticLab (OSW) instance.
@@ -129,6 +149,10 @@ def _callback(
     # the prefix is always correct for any message printed on the way out,
     # including one printed while handling set_env_file_discovery's error.
     config.set_log_prefix("osw")
+    # osw was imported at OSW_LOG_LEVEL (see osw_entry), so a flag given for
+    # this one call has to change the level after the fact.
+    if log_level is not None:
+        osw.set_log_level(osw._parse_level(log_level))
     # Before any output, including the configuration banner.
     _force_utf8_output()
     # The CLI's working directory is the one the user typed the command in, so
@@ -154,6 +178,7 @@ _ROOT_OPTIONS = {
     "--read-only": "--read-only",
     "--verbose": "--verbose",
     "-v": "-v",
+    "--log-level": "--log-level <level>",
     "--version": "--version",
     "-V": "-V",
 }
@@ -247,13 +272,21 @@ def _run(op: Operation, typer_ctx: typer.Context, kwargs: dict[str, Any]) -> Non
         if content_model == "json" and isinstance(content, str):
             kwargs["content"] = json_value(content)
 
+    verbose = bool(opts.get("verbose"))
+    # Without --verbose the source report is held back and written only when
+    # the command fails, so a successful call leaves stderr free of it.
+    report = None if verbose else io.StringIO()
+
+    def report_sources() -> None:
+        if report is not None:
+            print(report.getvalue(), end="", file=sys.stderr, flush=True)
+            config.log_env_file_source()
+
     try:
-        verbose = bool(opts.get("verbose"))
         # Before anything that can fail, so every error still reports which
         # files were read. --instance is validated against the credential file
-        # this names, so the banner belongs above that check too. The env-file
-        # line is suppressed unless the command is verbose or fails.
-        config.log_config_sources(verbose=verbose)
+        # this names, so the report belongs above that check too.
+        config.log_config_sources(stream=report, verbose=verbose)
 
         instance = opts.get("instance")
         if instance:
@@ -273,15 +306,14 @@ def _run(op: Operation, typer_ctx: typer.Context, kwargs: dict[str, Any]) -> Non
         bound = bind(op, context)
         result = bound(**kwargs)
     except OpError as exc:
-        if not verbose:
-            config.log_env_file_source()
+        report_sources()
         typer.echo(f"{exc.type}: {exc}", err=True)
         raise typer.Exit(exc.exit_code)
     except Exception as exc:
-        if opts.get("verbose"):
+        if verbose:
             raise
         # A failing command still reports every source, even non-verbosely.
-        config.log_env_file_source()
+        report_sources()
         typer.echo(f"{type(exc).__name__}: {exc}", err=True)
         raise typer.Exit(1)
 

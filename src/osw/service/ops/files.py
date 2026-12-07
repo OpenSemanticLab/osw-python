@@ -3,12 +3,16 @@
 ``WikiFileController.get()`` returns a live stream and ``.put()`` accepts one
 (see ``osw.controller.file.wiki``), so these operations never touch the local
 filesystem: content moves between the wiki and the caller entirely in
-memory, in bounded chunks. Path-taking counterparts (download to disk, upload
-from disk) live in ``osw.cli.ops``, the only module allowed to name a path.
+memory, in bounded chunks. No operation parameter on the mcp surface may name
+a path. Disk access on that surface is limited to the operator-configured
+``files_dir``, addressed by a bare file name (see ``files_dir.py``); the CLI
+commands that take a path live in ``osw.cli.ops``.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import codecs
 from io import BytesIO
 from typing import Optional
@@ -21,6 +25,35 @@ from osw.service.ledger import LedgerRecord
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
+
+
+def read_file_bytes(ctx: Context, title: str) -> tuple[bytes, Optional[str]]:
+    """Read a wiki file's bytes and Content-Type, capped by ``max_file_bytes``.
+
+    Not an operation: the MCP adapter serves it as the ``osw-file://{title}``
+    resource. Reads at most ``max_file_bytes`` plus one, so an oversized file
+    is never pulled fully into memory.
+    """
+    page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
+    if not page.exists:
+        raise errors.NotFound(f"File '{title}' does not exist.")
+
+    cap = ctx.settings.max_file_bytes
+    wf = _file_controller(ctx, title)
+    stream = wf.get()
+    try:
+        raw = stream.read(cap + 1)
+        content_type = stream.headers.get("Content-Type")
+    finally:
+        stream.close()
+    if len(raw) > cap:
+        raise errors.TooLarge(
+            f"File '{title}' is larger than the limit of {cap} bytes "
+            "(OSW_MAX_FILE_BYTES). Raise the limit, or use the "
+            "download_file_to_dir tool (when OSW_FILES_DIR is configured) or "
+            "`osw file download` to fetch it to disk."
+        )
+    return raw, content_type
 
 
 def _file_controller(ctx: Context, title: str) -> WikiFileController:
@@ -83,8 +116,9 @@ def read_file_text(
     Reads at most ``limit`` (or the server's configured max_chars) bytes plus
     one, so an oversized file is never pulled fully into memory; truncation
     is reported in the result rather than silently dropping content. If the
-    bytes do not decode under ``encoding``, use ``osw file download`` instead
-    to fetch the file to disk.
+    bytes do not decode under ``encoding``, read the file as the binary MCP
+    resource ``osw-file://<title>`` (percent-encoded) or fetch it to disk with
+    ``osw file download``.
     """
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
@@ -110,8 +144,9 @@ def read_file_text(
         content = codecs.getincrementaldecoder(encoding)().decode(raw, not truncated)
     except UnicodeDecodeError as exc:
         raise errors.BinaryContent(
-            f"File '{title}' is not valid {encoding} text; use "
-            "`osw file download` instead to fetch it to disk."
+            f"File '{title}' is not valid {encoding} text. Read it as the "
+            f"binary MCP resource osw-file://<title> (percent-encoded), or "
+            "fetch it to disk with `osw file download`."
         ) from exc
     return {
         "title": title,
@@ -144,6 +179,60 @@ def write_file_text(
     """
     wf = _file_controller(ctx, title)
     stream = BytesIO(content.encode("utf-8"))
+    stream.name = name or title_from_full_title(title)
+    overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
+    wf.put(stream, overwrite=overwrite_opt)
+    return {
+        "title": f"{wf.namespace}:{wf.title}",
+        "url": wf.url,
+    }
+
+
+@operation(
+    group="file",
+    surfaces=frozenset({"mcp"}),
+    writes=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    records=lambda r: [LedgerRecord(title=r["title"], op="create", slots=["jsondata"])],
+)
+def upload_file_content(
+    ctx: Context,
+    title: str,
+    content_base64: str,
+    name: Optional[str] = None,
+    overwrite: bool = True,
+) -> dict:
+    """Upload binary content, given as base64, to a wiki file page.
+
+    Use this for binary content an MCP client already holds in memory. For
+    text, use write_file_text. For a large local file, use
+    upload_file_from_dir (available when the operator configured
+    OSW_FILES_DIR). ``title`` is a full ``File:`` page title. ``name`` sets
+    the uploaded file's base name (defaults to the bare filename portion of
+    ``title``). The base64 text must not contain line breaks. The decoded size is limited by OSW_MAX_FILE_BYTES. Records the
+    page in the provenance ledger.
+    """
+    cap = ctx.settings.max_file_bytes
+    if len(content_base64) * 3 // 4 > cap + 3:
+        raise errors.TooLarge(
+            f"content_base64 is {len(content_base64)} characters, which decodes "
+            f"to more than the limit of {cap} bytes (OSW_MAX_FILE_BYTES). Raise "
+            "the limit, or use upload_file_from_dir when OSW_FILES_DIR is "
+            "configured."
+        )
+    try:
+        data = base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise errors.InvalidInput(f"content_base64 is not valid base64: {exc}") from exc
+    if len(data) > cap:
+        raise errors.TooLarge(
+            f"The decoded content is {len(data)} bytes, larger than the limit "
+            f"of {cap} bytes (OSW_MAX_FILE_BYTES). Raise the limit, or use "
+            "upload_file_from_dir when OSW_FILES_DIR is configured."
+        )
+    wf = _file_controller(ctx, title)
+    stream = BytesIO(data)
     stream.name = name or title_from_full_title(title)
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     wf.put(stream, overwrite=overwrite_opt)

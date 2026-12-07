@@ -47,7 +47,7 @@ OMIT: dict[str, tuple[str, ...]] = {
 UNCHANGED: frozenset[str] = frozenset({"status"})
 
 #: The list a ``count`` is compared with, in order of preference.
-_COUNTED_LISTS = ("titles", "bindings", "rows")
+_COUNTED_LISTS = ("titles", "bindings", "rows", "files")
 
 #: Starts the note that ``describe`` appends to a tool description.
 NOTE_HEADING = "In this MCP tool result:"

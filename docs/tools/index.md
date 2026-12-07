@@ -6,7 +6,9 @@ Claude Code. This section also covers standalone scripts built on the Python
 API. The current one is the [user sync](user-sync.md). The two adapters run
 the same operations from one shared, SDK-free core (`osw.service`), so a
 command and its matching tool behave identically. They
-differ in exactly one way: only the CLI accepts filesystem paths.
+differ in how they reach the local disk: only the CLI accepts filesystem paths. The
+MCP server never takes or returns a path; it moves files by bare file name inside
+one directory that its operator configures.
 
 ## Setup
 
@@ -50,6 +52,6 @@ extras are listed in the [Get Started guide](../get-started.md#optional-extras).
 | Page | Contents |
 | ---- | -------- |
 | [CLI](cli.md) | The `.env` quick start, the full command reference, and the global flags |
-| [MCP server](mcp.md) | The tool surface, the no-filesystem-access and one-server-per-instance rules, and how to register the server with a client such as Claude Code |
+| [MCP server](mcp.md) | The tool surface, the file transfer model (resources and an operator-configured directory), the one-server-per-instance rule, and how to register the server with a client such as Claude Code |
 | [User Sync (script)](user-sync.md) | A Python script that creates or updates `User` items from the MediaWiki accounts of an instance, with the options, the data it writes and how it reconciles existing items |
 | [Configuration](configuration.md) | What both adapters share: where credentials and settings come from, and the full environment-variable reference |

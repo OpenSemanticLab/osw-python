@@ -69,6 +69,15 @@ unreadable provenance ledger are reported that way. `OSW_LOG_LEVEL` sets how
 much of it appears, and an application that configures logging itself takes the
 records over. See [Logging](../get-started.md#logging).
 
+The two adapters start at different levels when `OSW_LOG_LEVEL` is unset:
+
+- **CLI**: WARNING. A successful command writes no INFO records, such as
+  `Connecting to ...`. Pass `--log-level INFO` or `--log-level DEBUG` to see
+  them for one command, for example while debugging it, or set `OSW_LOG_LEVEL`.
+  The option overrides the variable.
+- **MCP server**: INFO. The client usually writes the server's stderr to a log
+  file, not to the model.
+
 The `osw` command hides one kind of message from the `oold`
 package: the `Type ... replaces ...` and `Controller ... takes precedence over
 ...` lines. `oold` writes one of them whenever an installed model package

@@ -73,6 +73,10 @@ form.
   [Where settings come from](configuration.md#where-settings-come-from) also
   for a command that succeeds. Without it, only a failing command prints the
   report.
+- `--log-level LEVEL` sets the log level of osw for this one command:
+  `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` or `OFF`, in any case. It
+  overrides `OSW_LOG_LEVEL`. Without it, the CLI starts at `WARNING`, see
+  [Where messages go](configuration.md#where-messages-go).
 - `--version` / `-V` prints one line with the osw version, the location of
   the osw package and the Python version, then exits, needing no instance or
   credentials.

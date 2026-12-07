@@ -22,6 +22,7 @@ from osw.service.config import Settings
 from osw.service.context import Context
 from osw.service.filetransfer import download_to_file, upload_from_file
 from osw.service.ledger import LedgerRecord
+from osw.service.names import resolve_bare_name
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
@@ -32,14 +33,6 @@ def _umask() -> int:
     mask = os.umask(0o022)
     os.umask(mask)
     return mask
-
-
-_FORBIDDEN_CHARS = frozenset('/\\:*?"<>|')
-_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{i}" for i in range(1, 10)}
-    | {f"LPT{i}" for i in range(1, 10)}
-)
 
 
 def _files_root(settings: Settings) -> Path:
@@ -65,39 +58,11 @@ def _files_root(settings: Settings) -> Path:
 def _resolve_name(settings: Settings, file_name: str) -> Path:
     """Resolve a bare ``file_name`` to a path inside ``settings.files_dir``.
 
-    The same checks run on every platform, so a name that is unsafe on
-    Windows is refused on Linux too. Raises :class:`errors.InvalidInput` for a
-    name that is not a plain file name, and :class:`errors.NotConfigured`
-    when no usable directory is configured.
+    Raises :class:`errors.InvalidInput` for a name that is not a plain file
+    name, and :class:`errors.NotConfigured` when no usable directory is
+    configured. See :func:`osw.service.names.resolve_bare_name`.
     """
-    root = _files_root(settings)
-    shown = repr(file_name)
-    if not file_name or file_name in (".", ".."):
-        raise errors.InvalidInput(f"{shown} is not a valid file name.")
-    bad = sorted({c for c in file_name if c in _FORBIDDEN_CHARS or ord(c) < 32})
-    if bad:
-        raise errors.InvalidInput(
-            f"{shown} is not a bare file name: it must not contain path "
-            "separators, ':', '*', '?', quotes, '<', '>', '|' or control "
-            "characters."
-        )
-    if file_name.endswith((".", " ")):
-        raise errors.InvalidInput(f"{shown} must not end with a dot or a space.")
-    if file_name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_NAMES:
-        raise errors.InvalidInput(f"{shown} is a reserved device name.")
-    try:
-        root_resolved = root.resolve()
-        candidate = root_resolved / file_name
-        candidate_parent = candidate.resolve().parent
-    except (OSError, RuntimeError) as exc:
-        if isinstance(exc, OSError):
-            raise _access_error("resolve", file_name, exc) from None
-        raise errors.InvalidInput(f"{shown} cannot be resolved.") from None
-    if candidate_parent != root_resolved:
-        raise errors.InvalidInput(
-            f"{shown} does not resolve to a file directly inside the files directory."
-        )
-    return candidate
+    return resolve_bare_name(_files_root(settings), file_name)
 
 
 def _default_name(settings: Settings, title: str) -> Path:

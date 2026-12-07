@@ -18,13 +18,14 @@ import pytest
 from mcp.server.mcpserver.exceptions import ResourceError
 from mcp.shared.exceptions import MCPError
 
+import osw.core
 from osw.core import OverwriteOptions
 from osw.mcp import server
 from osw.service import config, errors
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
 from osw.service.ledger import Ledger
-from osw.service.ops import files, files_dir
+from osw.service.ops import files, files_dir, model_files
 from osw.service.registry import REGISTRY, bind
 
 _ENV_VARS = [
@@ -572,8 +573,10 @@ def test_resource_template_is_listed(monkeypatch, tmp_path):
 
     templates = asyncio.run(mcp.list_resource_templates())
 
-    assert [t.uri_template for t in templates] == ["osw-file://{title}"]
-    assert templates[0].mime_type == "application/octet-stream"
+    by_template = {t.uri_template: t for t in templates}
+    assert set(by_template) == {"osw-file://{title}", "osw-model://{file_name}"}
+    assert by_template["osw-file://{title}"].mime_type == "application/octet-stream"
+    assert by_template["osw-model://{file_name}"].mime_type == "text/plain"
 
 
 def test_resource_read_returns_the_bytes(monkeypatch, tmp_path, wf_factory):
@@ -674,4 +677,144 @@ def test_entity_model_resource_oserror_leaks_no_path(monkeypatch, tmp_path):
     with pytest.raises(ResourceError) as exc_info:
         _read(mcp, "osw-model://entity")
 
+    assert str(tmp_path) not in str(exc_info.value)
+
+
+# -- model files --------------------------------------------------------------------
+@pytest.fixture
+def model_path(monkeypatch, tmp_path):
+    path = tmp_path / "model"
+    path.mkdir()
+    (path / "entity.py").write_text(SOURCE, encoding="utf-8")
+    (path / "Category_Foo.json").write_text("{}", encoding="utf-8")
+    (path / "Bar Baz.json").write_text('{"a": "ü"}', encoding="utf-8")
+    (path / "__pycache__").mkdir()
+    (path / "__pycache__" / "entity.pyc").write_bytes(b"\x00")
+    (path / "sub.json").mkdir()
+    monkeypatch.setattr(osw.core, "get_model_dir_path", lambda: str(path))
+    return path
+
+
+def test_list_model_files_lists_regular_files(model_path, tmp_path):
+    result = model_files.list_model_files(_ctx())
+
+    assert [f["name"] for f in result["files"]] == [
+        "Bar Baz.json",
+        "Category_Foo.json",
+        "entity.py",
+    ]
+    assert result["count"] == 3
+    by_name = {f["name"]: f for f in result["files"]}
+    assert by_name["entity.py"]["size"] == (model_path / "entity.py").stat().st_size
+    assert by_name["Bar Baz.json"]["uri"] == "osw-model://Bar%20Baz.json"
+    assert by_name["Category_Foo.json"]["uri"] == "osw-model://Category_Foo.json"
+    assert str(tmp_path) not in json.dumps(result)
+
+
+def test_list_model_files_oserror_leaks_no_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(osw.core, "get_model_dir_path", lambda: str(tmp_path / "gone"))
+
+    with pytest.raises(errors.FileAccessError) as exc_info:
+        model_files.list_model_files(_ctx())
+
+    assert str(tmp_path) not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_list_model_files_is_registered_in_both_modes(monkeypatch, tmp_path, read_only):
+    mcp, _ = _built(monkeypatch, tmp_path, read_only=read_only)
+
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+
+    assert "list_model_files" in tools
+    assert tools["list_model_files"].annotations.read_only_hint is True
+
+
+def test_model_file_resource_returns_the_text(monkeypatch, tmp_path, model_path):
+    mcp, _ = _built(monkeypatch, tmp_path)
+
+    content = _read(mcp, "osw-model://Bar%20Baz.json")
+    assert content.content == '{"a": "ü"}'
+    assert content.mime_type == "text/plain"
+    assert _read(mcp, "osw-model://Category_Foo.json").content == "{}"
+
+
+def test_entity_resources_return_the_source(monkeypatch, tmp_path, model_path):
+    mcp, _ = _built(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "_entity_model_path", lambda: model_path / "entity.py")
+
+    assert _read(mcp, "osw-model://entity").content == SOURCE
+    assert _read(mcp, "osw-model://entity.py").content == SOURCE
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "osw-model://..%2Fx",
+        "osw-model://a%2Fb",
+        "osw-model://a%5Cb",
+        "osw-model://..",
+        "osw-model://%2E%2E",
+        "osw-model://x.json%20",
+    ],
+)
+def test_model_file_resource_rejects_unsafe_names(
+    monkeypatch, tmp_path, model_path, uri
+):
+    mcp, _ = _built(monkeypatch, tmp_path)
+
+    with pytest.raises(Exception) as exc_info:
+        _read(mcp, uri)
+
+    assert str(tmp_path) not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("uri", ["osw-model://a%2Fb", "osw-model://x.json%20"])
+def test_model_file_resource_invalid_name_is_a_resource_error(
+    monkeypatch, tmp_path, model_path, uri
+):
+    mcp, _ = _built(monkeypatch, tmp_path)
+
+    with pytest.raises(ResourceError):
+        _read(mcp, uri)
+
+
+def test_model_file_resource_missing_file_is_invalid_params(
+    monkeypatch, tmp_path, model_path
+):
+    mcp, _ = _built(monkeypatch, tmp_path)
+
+    with pytest.raises(MCPError) as exc_info:
+        _read(mcp, "osw-model://missing.json")
+
+    assert exc_info.value.code == -32602
+    assert str(tmp_path) not in str(exc_info.value)
+
+
+def test_model_file_resource_oversize_names_the_variable(
+    monkeypatch, tmp_path, model_path
+):
+    monkeypatch.setenv("OSW_MAX_CHARS", "10")
+    mcp, _ = _built(monkeypatch, tmp_path)
+    (model_path / "big.json").write_text("x" * 50, encoding="utf-8")
+
+    with pytest.raises(ResourceError, match="OSW_MAX_CHARS") as exc_info:
+        _read(mcp, "osw-model://big.json")
+
+    assert "50" in str(exc_info.value)
+    assert str(tmp_path) not in str(exc_info.value)
+
+
+def test_model_file_resource_oserror_leaks_no_path(monkeypatch, tmp_path, model_path):
+    mcp, _ = _built(monkeypatch, tmp_path)
+
+    def boom(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(pathlib.Path, "read_text", boom)
+
+    with pytest.raises(ResourceError) as exc_info:
+        _read(mcp, "osw-model://Category_Foo.json")
+
+    assert "Permission denied" in str(exc_info.value)
     assert str(tmp_path) not in str(exc_info.value)

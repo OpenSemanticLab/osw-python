@@ -27,7 +27,9 @@ import osw.service.ops
 from osw.service import config, errors
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
+from osw.service.names import resolve_bare_name
 from osw.service.ops.files import read_file_bytes
+from osw.service.ops.model_files import model_dir
 from osw.service.registry import Operation, bind, iter_operations
 from osw.service.streams import force_utf8
 from osw.service.version import version_line
@@ -56,8 +58,11 @@ bare file name within that directory. The provenance ledger is the resource
 osw-ledger://current. The resource osw-model://entity is the Python source of
 the generated model module osw.model.entity of this server process (in
 Docker: inside the container), capped by OSW_MAX_CHARS; it reflects the
-current state after a schema regeneration. The server never accepts or
-returns host filesystem paths.
+current state after a schema regeneration. list_model_files lists the other
+files beside it, the JSON schemas fetched for the model, and each is read as
+the resource osw-model://{file_name} (a bare, percent-encoded file name; also
+capped by OSW_MAX_CHARS). The server never accepts or returns host filesystem
+paths.
 """
 
 
@@ -265,6 +270,46 @@ def _register_resources(mcp: MCPServer, ctx: Context) -> None:
                         f"than OSW_MAX_CHARS ({limit}). Raise OSW_MAX_CHARS to "
                         "read it."
                     )
+        except errors.OpError as exc:
+            raise ResourceError(str(exc)) from exc
+        return source
+
+    @mcp.resource(
+        "osw-model://{file_name}",
+        name="model_file",
+        mime_type="text/plain",
+        description=(
+            "Text of a file beside the generated model of this server "
+            "process: entity.py or a fetched JSON schema, named as returned "
+            "by list_model_files. The file name is a bare name, percent-"
+            "encoded. Longer than OSW_MAX_CHARS is refused."
+        ),
+    )
+    def model_file(file_name: str) -> str:
+        try:
+            with ctx.guard():
+                path = resolve_bare_name(model_dir(), file_name)
+                try:
+                    if not path.is_file():
+                        raise errors.NotFound(
+                            f"Model file '{file_name}' does not exist. "
+                            "Use list_model_files for the available files."
+                        )
+                    source = path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise errors.FileAccessError(
+                        f"Could not read the model file '{file_name}': "
+                        f"{exc.strerror or type(exc).__name__}."
+                    ) from None
+                limit = ctx.settings.max_chars
+                if len(source) > limit:
+                    raise errors.TooLarge(
+                        f"The model file '{file_name}' has {len(source)} "
+                        f"characters, more than OSW_MAX_CHARS ({limit}). "
+                        "Raise OSW_MAX_CHARS to read it."
+                    )
+        except errors.NotFound as exc:
+            raise MCPError(INVALID_PARAMS, str(exc)) from exc
         except errors.OpError as exc:
             raise ResourceError(str(exc)) from exc
         return source

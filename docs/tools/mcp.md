@@ -181,7 +181,7 @@ instance:
 
 ## Files
 
-The server moves file content in four ways and also serves the entity model. None of them accepts or returns a
+The server moves file content in four ways and also serves the generated model files. None of them accepts or returns a
 host path.
 
 - **Resource `osw-file://{title}`** returns the bytes of a wiki file. `title` is
@@ -200,6 +200,20 @@ host path.
   container. A source longer than `OSW_MAX_CHARS` characters is refused with an
   error that names the variable and the size; it is never truncated. The error
   and the content do not include the path of the module file.
+- **Tool `list_model_files` and resource `osw-model://{file_name}`** give
+  access to the other files in the directory of the generated model: the JSON
+  schemas that were fetched for it (`<schema name>.json`) and `entity.py`.
+  `list_model_files` returns the name, the size in bytes and the resource uri of
+  each regular file, sorted by name, and a count. Subdirectories and compiled
+  files are not listed. The resource returns the text of one file as
+  `text/plain`; `file_name` is a bare name, percent-encoded. The content is the
+  copy held by the server process, so in Docker it is the copy inside the
+  container. A name with a path separator or another unsafe character is
+  refused, a missing file is reported as an invalid-params error, and a file
+  longer than `OSW_MAX_CHARS` characters is refused with an error that names the
+  variable; it is never truncated. Neither the results nor the errors include a
+  path. `osw-model://entity` stays available and returns the same source as
+  `osw-model://entity.py`.
 - **`upload_file_content`** uploads base64 content to a file page. Use it for
   binary content the client already holds. For text, use `write_file_text`. The
   decoded size is limited by `OSW_MAX_FILE_BYTES`.

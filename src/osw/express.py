@@ -14,7 +14,6 @@ import importlib.util
 import logging
 import os
 import re
-from enum import Enum
 from io import TextIOWrapper
 from pathlib import Path
 from typing import overload
@@ -44,6 +43,7 @@ from osw.controller.file.wiki import WikiFileController  # depends on WikiFile
 from osw.core import OSW, OVERWRITE_CLASS_OPTIONS, OverwriteOptions
 from osw.defaults import params as default_params
 from osw.defaults import paths as default_paths
+from osw.service.filenames import FilenameMode, build_target_fn
 from osw.utils.wiki import namespace_from_full_title, title_from_full_title
 from osw.wtsite import WtSite
 
@@ -431,61 +431,6 @@ class FileResult(OswBaseModel):
                     cred_filepath=data.get("cred_filepath")
                 )
         return data
-
-
-class FilenameMode(Enum):
-    """Options for the file name a download is saved under"""
-
-    osw_id = "osw_id"
-    """The OSW-ID and the suffixes, as the file is named on the wiki, e.g.,
-    'OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt'"""
-    name = "name"
-    """The original file name and the suffixes, e.g., 'My_textfile.txt'"""
-    name_and_osw_id = "name_and_osw_id"
-    """Both, separated by an underscore, e.g.,
-    'My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt'"""
-
-
-def build_target_fn(
-    mode: Union[FilenameMode, str], osw_id_fn: str, name: Optional[str]
-) -> str:
-    """Builds the file name a download is saved under
-
-    Parameters
-    ----------
-    mode
-        which of the forms listed in FilenameMode to build
-    osw_id_fn
-        the name of the file on the wiki, the OSW-ID and the suffixes, e.g.,
-        'OSW02a0e8a917594129b3b8f2f48e2c3f7f.drawio.png'
-    name
-        the original file name, stored in the JSON data of the file page. The
-        OSW-ID form is used if it is empty, since the other forms have nothing to
-        build on then.
-
-    Returns
-    -------
-        the file name, without a directory
-    """
-    mode = FilenameMode(mode)
-    if mode == FilenameMode.osw_id:
-        return osw_id_fn
-    if not name:
-        _logger.warning(
-            f"No name is stored for '{osw_id_fn}', falling back to the OSW-ID as "
-            f"the file name."
-        )
-        return osw_id_fn
-    # the OSW-ID itself carries no dot, so every dot in osw_id_fn opens a suffix
-    suffixes = "".join(Path(osw_id_fn).suffixes)
-    osw_id = osw_id_fn[: len(osw_id_fn) - len(suffixes)]
-    stem = Path(name).name
-    if suffixes and stem.endswith(suffixes):
-        # the name is stored without the suffixes, but does not have to be
-        stem = stem[: -len(suffixes)]
-    if mode == FilenameMode.name:
-        return f"{stem}{suffixes}"
-    return f"{stem}_{osw_id}{suffixes}"
 
 
 def _load_wiki_file(data: Dict[str, Any], url_or_title: str) -> WikiFileController:

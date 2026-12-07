@@ -14,13 +14,24 @@ import contextlib
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from osw.controller.file.wiki import WikiFileController
 from osw.service import errors
 from osw.service.config import Settings
 from osw.service.context import Context
-from osw.service.filetransfer import download_to_file, upload_from_file
+from osw.service.filenames import (
+    FilenameMode,
+    build_target_fn,
+    coerce_filename_mode,
+    plan_upload,
+)
+from osw.service.filetransfer import (
+    download_to_file,
+    page_exists,
+    stored_name,
+    upload_from_file,
+)
 from osw.service.ledger import LedgerRecord
 from osw.service.names import resolve_bare_name
 from osw.service.registry import operation
@@ -65,9 +76,15 @@ def _resolve_name(settings: Settings, file_name: str) -> Path:
     return resolve_bare_name(_files_root(settings), file_name)
 
 
-def _default_name(settings: Settings, title: str) -> Path:
-    """Resolve the bare file name derived from ``title``."""
+def _default_name(
+    ctx: Context, title: str, filename_mode: Union[FilenameMode, str]
+) -> Path:
+    """Resolve the bare file name derived from ``title`` and ``filename_mode``."""
+    settings = ctx.settings
     bare = title_from_full_title(title)
+    mode = coerce_filename_mode(filename_mode)
+    if mode != FilenameMode.osw_id:
+        bare = build_target_fn(mode, bare, stored_name(ctx.osw, title))
     try:
         return _resolve_name(settings, bare)
     except errors.InvalidInput as exc:
@@ -99,23 +116,29 @@ def download_file_to_dir(
     title: str,
     file_name: Optional[str] = None,
     overwrite: bool = False,
+    filename_mode: str = FilenameMode.name_and_osw_id.value,
 ) -> dict:
     """Download a wiki file into the operator-configured files directory.
 
     ``title`` is a full ``File:`` page title. The file is written as
-    ``file_name`` (a bare name, no path), or under the file's own name when
-    ``file_name`` is omitted. An existing file is only replaced when
+    ``file_name`` (a bare name, no path). When ``file_name`` is omitted,
+    ``filename_mode`` decides the name: ``name_and_osw_id`` (the default,
+    e.g. ``My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt``), ``name``
+    (``My_textfile.txt``) or ``osw_id``
+    (``OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt``). The name is the one
+    stored on the file page; without one the OSW-ID form is used. An existing file is only replaced when
     ``overwrite`` is true. Streams the file in chunks. Returns the title, the
     file name and the size in bytes, never a path. Writes nothing to the wiki,
     so it stays available in read-only mode.
     """
-    if file_name is not None:
-        dest = _resolve_name(ctx.settings, file_name)
-    else:
-        dest = _default_name(ctx.settings, title)
+    coerce_filename_mode(filename_mode)
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
+    if file_name is not None:
+        dest = _resolve_name(ctx.settings, file_name)
+    else:
+        dest = _default_name(ctx, title, filename_mode)
     try:
         dest_is_dir = dest.is_dir()
         dest_exists = dest.exists()
@@ -176,9 +199,12 @@ def upload_file_from_dir(
     """Upload a file from the operator-configured files directory to the wiki.
 
     ``file_name`` is a bare file name (no path) inside that directory.
-    ``title`` is an optional full ``File:`` page title (otherwise
-    auto-generated). ``name`` sets the uploaded file's base name (defaults to
-    ``file_name``). Use this for large files; for small binary content a
+    ``title`` is an optional full ``File:`` page title. Without it the file
+    name decides the page: ``<name>_<OSW-ID><suffixes>`` goes to the page of
+    that OSW-ID and stores ``<name>``; ``<OSW-ID><suffixes>`` goes to the page
+    of that OSW-ID (created when it does not exist, named after ``file_name``);
+    any other name creates a page with a new OSW-ID. ``name`` sets the stored
+    name and wins over the file name. Use this for large files; for small binary content a
     client already holds, upload_file_content is simpler. Records the page in
     the provenance ledger. Returns the title, the file name, the size in
     bytes and the url, never a path.
@@ -192,14 +218,10 @@ def upload_file_from_dir(
         raise errors.NotFound(
             f"File '{file_name}' does not exist in the files directory."
         )
-    if title:
-        wf = WikiFileController(
-            osw=ctx.osw, title=title_from_full_title(title), namespace="File"
-        )
-    else:
-        wf = WikiFileController(osw=ctx.osw)
+    plan = plan_upload(src.name, title, name, lambda full: page_exists(ctx.osw, full))
+    wf = WikiFileController(osw=ctx.osw, **plan.controller_kwargs)
     try:
-        upload_from_file(wf, src, name, overwrite)
+        upload_from_file(wf, src, plan.upload_name, overwrite)
         size = src.stat().st_size
     except OSError as exc:
         raise _access_error("read", src.name, exc) from None

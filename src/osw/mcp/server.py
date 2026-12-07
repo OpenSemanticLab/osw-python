@@ -19,6 +19,7 @@ from mcp.types import ToolAnnotations
 
 import osw
 import osw.service.ops
+from osw.mcp.compact import compact_tool, describe
 from osw.service import config
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
@@ -44,6 +45,12 @@ payload, since create_or_update_entity generates both itself.
 This server has no filesystem access: file content moves inline as text, not
 as a path. For anything path-based (uploading/downloading a local file, the
 provenance ledger's path), use the `osw` CLI instead.
+
+Tool results are compact JSON. A result does not repeat the arguments of the
+call, e.g. the title or category you passed. "truncated" appears only when it
+is true, and "count" only when it differs from the number of returned items.
+A tool description names any other field its result leaves out. The `osw`
+CLI, with --json, returns the complete result.
 """
 
 
@@ -96,7 +103,7 @@ def tool_kwargs(op: Operation, settings: Settings) -> dict[str, Any]:
     """Keyword arguments for ``mcp.tool(...)`` for one operation."""
     return {
         "name": op.name,
-        "description": inspect.getdoc(op.fn),
+        "description": describe(op.name, inspect.getdoc(op.fn)),
         "annotations": _annotations(op),
         "meta": _meta(op, settings),
     }
@@ -152,7 +159,7 @@ def _build_server(report: Optional[TextIO] = None) -> tuple[MCPServer, Context]:
     )
     mcp = MCPServer("osw", instructions=INSTRUCTIONS, version=osw.__version__)
     for op in iter_operations(surface="mcp", include_writes=not settings.read_only):
-        mcp.tool(**tool_kwargs(op, settings))(bind(op, ctx))
+        mcp.tool(**tool_kwargs(op, settings))(compact_tool(op.name, bind(op, ctx)))
     return mcp, ctx
 
 

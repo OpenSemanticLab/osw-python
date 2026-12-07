@@ -110,6 +110,17 @@ page keeps its uuid in every case. The checks run before any byte is sent.
 The label of a new upload defaults to the file name, for example `photo.png`.
 The same rules apply to `osw file write`.
 
+`--label VALUE` sets the label instead. It works on `osw file upload` and
+`osw file write` and can be repeated, once per language. `VALUE` is `LANG=TEXT`
+or plain `TEXT`. When `VALUE` starts with a language code of 2 or 3 lowercase
+letters followed by `=`, that code is the language. Otherwise the whole value is
+the text and the language is `en`. For example `--label Foto` gives an English
+label, and `--label de=Foto --label en=Photo` gives two labels. The wiki label
+model supports `en` and `de`; another language, an empty text or the same
+language twice is refused with a `ValidationError`. A label given this way
+counts as the new label in the rules above: with `--no-overwrite-meta`, a label
+that differs from the stored one is refused before anything is uploaded.
+
 ## Tasks and projects
 
 There is no dedicated command group for tasks. Reading local todos into an

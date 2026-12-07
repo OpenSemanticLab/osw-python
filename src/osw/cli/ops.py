@@ -30,6 +30,7 @@ from osw.controller.file.wiki import WikiFileController
 from osw.service import config, errors
 from osw.service.context import Context
 from osw.service.filetransfer import download_to_file, upload_from_file
+from osw.service.labels import LabelsParam, build_labels
 from osw.service.ledger import LedgerRecord
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
@@ -97,6 +98,7 @@ def upload_file(
     name: Optional[str] = None,
     overwrite: bool = True,
     overwrite_meta: Optional[bool] = None,
+    labels: LabelsParam = None,
 ) -> dict:
     """Upload a local file to the wiki as a WikiFile page.
 
@@ -105,15 +107,17 @@ def upload_file(
     existing page, ``overwrite=false`` refuses the upload. ``overwrite_meta``
     decides whether the name and label are replaced (default: follows
     ``overwrite``); with ``overwrite_meta=false`` the upload is refused when
-    the name or label would change. The page keeps its uuid. Records the
+    the name or label would change. ``labels`` replaces the default label (the
+    file name). The page keeps its uuid. Records the
     created page in the provenance ledger.
     """
+    label_models = build_labels(labels)
     src = Path(source_path)
     if not src.is_file():
         raise errors.NotFound(f"Local file '{source_path}' does not exist.")
 
     wf = _file_controller(ctx, target_title)
-    upload_from_file(wf, src, name, overwrite, overwrite_meta)
+    upload_from_file(wf, src, name, overwrite, overwrite_meta, label_models)
 
     return {
         "title": f"{wf.namespace}:{wf.title}",

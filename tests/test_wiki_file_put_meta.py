@@ -458,3 +458,207 @@ def test_keep_meta_without_conflict_still_keeps_stored_values():
     assert entity.name == "old_name"
     assert [label.text for label in entity.label] == ["Old label"]
     assert fake.store_entity.call_args[0][0].overwrite == TRUE
+
+
+# -- the label option ----------------------------------------------------------
+
+
+def _label_texts(entity):
+    return sorted((label.lang, label.text) for label in entity.label)
+
+
+def _cli_upload(tmp_path, *args):
+    src = tmp_path / "src" / "new_name.txt"
+    src.parent.mkdir(exist_ok=True)
+    src.write_bytes(b"data")
+    return CliRunner(mix_stderr=False).invoke(
+        app,
+        ["file", "upload", str(src), "--target-title", "File:old_name.txt", *args],
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--label", "Foto"], [("en", "Foto")]),
+        (["--label", "de=Foto"], [("de", "Foto")]),
+        (
+            ["--label", "de=Foto", "--label", "en=Photo"],
+            [("de", "Foto"), ("en", "Photo")],
+        ),
+        (["--label", "DE=Foto"], [("en", "DE=Foto")]),
+        (["--label", "a=b=c"], [("en", "a=b=c")]),
+    ],
+)
+def test_cli_label_option_parsing(monkeypatch, cli_env, tmp_path, args, expected):
+    fake = _cli_fake(monkeypatch, None, page_exists=False)
+
+    result = _cli_upload(tmp_path, *args)
+
+    assert result.exit_code == 0, result.stderr
+    assert _label_texts(_stored(fake)) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "fragment"),
+    [
+        (["--label", "de="], "empty"),
+        (["--label", "fr=Photo"], "not supported"),
+        (["--label", ""], "empty"),
+        (["--label", "de=Foto", "--label", "de=Bild"], "more than once"),
+        (["--label", "Foto", "--label", "en=Photo"], "more than once"),
+    ],
+)
+def test_cli_label_option_refuses_bad_input(
+    monkeypatch, cli_env, tmp_path, args, fragment
+):
+    fake = _cli_fake(monkeypatch, None, page_exists=False)
+
+    result = _cli_upload(tmp_path, *args)
+
+    assert result.exit_code == 3, result.stderr
+    assert "ValidationError" in result.stderr
+    assert fragment in " ".join(result.stderr.split())
+    fake.mw_site.upload.assert_not_called()
+
+
+def _mcp_ctx(fake, **settings):
+    return Context(
+        Settings(domain="wiki.example.org", username="u", password="p", **settings),
+        Policy(errors_as_dicts=True),
+        osw=fake,
+        ledger=MagicMock(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("labels", "fragment"),
+    [
+        ([{"text": "Foto", "lang": "DE"}], "not a valid label language"),
+        ([{"text": "Foto", "lang": "d"}], "not a valid label language"),
+        ([{"text": "Foto", "lang": "deutsch"}], "not a valid label language"),
+        ([{"text": " ", "lang": "de"}], "empty"),
+        ([{"text": "a", "lang": "de"}, {"text": "b", "lang": "de"}], "more than once"),
+        ([{"text": "a"}, {"text": "b", "lang": "en"}], "more than once"),
+    ],
+)
+def test_mcp_labels_are_validated(monkeypatch, labels, fragment):
+    fake = _fake_osw_with_stored(None, page_exists=False)
+    monkeypatch.setattr(
+        "osw.service.ops.files.WikiFileController", _real_controller_factory(fake)
+    )
+    content = base64.b64encode(b"data").decode("ascii")
+
+    result = bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        "File:new.txt", content, labels=labels
+    )
+
+    assert result["type"] == "ValidationError"
+    assert fragment in result["error"]
+    fake.mw_site.upload.assert_not_called()
+
+
+def test_mcp_labels_set_the_label(monkeypatch):
+    fake = _fake_osw_with_stored(None, page_exists=False)
+    monkeypatch.setattr(
+        "osw.service.ops.files.WikiFileController", _real_controller_factory(fake)
+    )
+    content = base64.b64encode(b"data").decode("ascii")
+
+    bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        "File:new.txt",
+        content,
+        labels=[{"text": "Foto", "lang": "de"}, {"text": "Photo"}],
+    )
+
+    assert _label_texts(_stored(fake)) == [("de", "Foto"), ("en", "Photo")]
+
+
+def test_write_file_text_accepts_labels(monkeypatch):
+    fake = _fake_osw_with_stored(None, page_exists=False)
+    monkeypatch.setattr(
+        "osw.service.ops.files.WikiFileController", _real_controller_factory(fake)
+    )
+
+    bind(REGISTRY["write_file_text"], _mcp_ctx(fake))(
+        "File:new.txt", "text", labels=[{"text": "Foto", "lang": "de"}]
+    )
+
+    assert _label_texts(_stored(fake)) == [("de", "Foto")]
+
+
+def test_upload_from_dir_accepts_labels(monkeypatch, tmp_path):
+    files_path = tmp_path / "files"
+    files_path.mkdir()
+    (files_path / "new.txt").write_bytes(b"data")
+    fake = _fake_osw_with_stored(None, page_exists=False)
+    monkeypatch.setattr(
+        "osw.service.ops.files_dir.WikiFileController", _real_controller_factory(fake)
+    )
+
+    result = bind(
+        REGISTRY["upload_file_from_dir"], _mcp_ctx(fake, files_dir=str(files_path))
+    )("new.txt", title="File:new.txt", labels=[{"text": "Foto", "lang": "de"}])
+
+    assert _label_texts(_stored(fake)) == [("de", "Foto")]
+    assert str(tmp_path) not in str(result)
+
+
+def test_label_option_is_a_conflict_under_overwrite_meta_false(
+    monkeypatch, cli_env, tmp_path
+):
+    # stored name matches, so only the label option can conflict
+    stored = _stored_jsondata(name="new_name")
+    fake = _cli_fake(monkeypatch, stored)
+
+    cli = _cli_upload(tmp_path, "--no-overwrite-meta", "--label", "de=Foto")
+    cli_message = " ".join(cli.stderr.split())
+    cli_calls = (fake.mw_site.upload.call_count, fake.store_entity.call_count)
+
+    fake = _cli_fake(monkeypatch, stored)
+    content = base64.b64encode(b"data").decode("ascii")
+    mcp = bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        "File:old_name.txt",
+        content,
+        name="new_name.txt",
+        overwrite_meta=False,
+        labels=[{"text": "Foto", "lang": "de"}],
+    )
+
+    assert cli.exit_code == 3, cli.stderr
+    assert "label: stored 'Old label', new 'Foto'" in cli_message
+    assert "label: stored 'Old label', new 'Foto'" in mcp["error"]
+    assert "--label" in mcp["error"] and "labels" in mcp["error"]
+    assert cli_calls == (0, 0)
+    assert fake.mw_site.upload.call_count == 0
+    assert fake.store_entity.call_count == 0
+    assert str(tmp_path) not in str(mcp)
+
+
+def test_label_option_equal_to_the_stored_label_is_no_conflict(
+    monkeypatch, cli_env, tmp_path
+):
+    fake = _cli_fake(monkeypatch, _stored_jsondata(name="new_name"))
+
+    result = _cli_upload(tmp_path, "--no-overwrite-meta", "--label", "Old label")
+
+    assert result.exit_code == 0, result.stderr
+    assert _label_texts(_stored(fake)) == [("en", "Old label")]
+
+
+def test_label_option_replaces_the_label_under_overwrite_meta_true(
+    monkeypatch, cli_env, tmp_path
+):
+    fake = _cli_fake(monkeypatch, _stored_jsondata())
+
+    result = _cli_upload(tmp_path, "--label", "de=Foto")
+
+    assert result.exit_code == 0, result.stderr
+    assert _label_texts(_stored(fake)) == [("de", "Foto")]
+    assert str(_stored(fake).uuid) == STORED_UUID
+
+
+def test_labels_is_not_a_path_like_parameter():
+    from osw.service.registry import PATH_LIKE_NAMES
+
+    assert "labels" not in PATH_LIKE_NAMES

@@ -21,6 +21,7 @@ from osw.controller.file.wiki import WikiFileController
 from osw.core import OverwriteOptions
 from osw.service import errors
 from osw.service.context import Context
+from osw.service.labels import LabelsParam, build_labels
 from osw.service.ledger import LedgerRecord
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
@@ -171,6 +172,7 @@ def write_file_text(
     name: Optional[str] = None,
     overwrite: bool = True,
     overwrite_meta: Optional[bool] = None,
+    labels: LabelsParam = None,
 ) -> dict:
     """Write text content to a wiki file page, creating or overwriting it.
 
@@ -179,13 +181,18 @@ def write_file_text(
     On an existing page, overwrite=false refuses the write. overwrite_meta
     decides whether the name and label are replaced (default: follows
     overwrite); with overwrite_meta=false the write is refused when the name
-    or label would change. Records the page in the provenance ledger.
+    or label would change. labels is a list of objects with text and lang
+    (default en); it replaces the default label (the file name). Records the
+    page in the provenance ledger.
     """
+    label_models = build_labels(labels)
     wf = _file_controller(ctx, title)
     stream = BytesIO(content.encode("utf-8"))
     stream.name = name or title_from_full_title(title)
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
+    if label_models:
+        kwargs["label"] = label_models
     wf.put(stream, overwrite=overwrite_opt, **kwargs)
     return {
         "title": f"{wf.namespace}:{wf.title}",
@@ -208,6 +215,7 @@ def upload_file_content(
     name: Optional[str] = None,
     overwrite: bool = True,
     overwrite_meta: Optional[bool] = None,
+    labels: LabelsParam = None,
 ) -> dict:
     """Upload binary content, given as base64, to a wiki file page.
 
@@ -220,8 +228,11 @@ def upload_file_content(
     existing page, overwrite=false refuses the upload. overwrite_meta decides
     whether the name and label are replaced (default: follows overwrite); with
     overwrite_meta=false the upload is refused when the name or label would
-    change. Records the page in the provenance ledger.
+    change. labels is a list of objects with text and lang (default en); it
+    replaces the default label (the file name). Records the page in the
+    provenance ledger.
     """
+    label_models = build_labels(labels)
     cap = ctx.settings.max_file_bytes
     if len(content_base64) * 3 // 4 > cap + 3:
         raise errors.TooLarge(
@@ -245,6 +256,8 @@ def upload_file_content(
     stream.name = name or title_from_full_title(title)
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
+    if label_models:
+        kwargs["label"] = label_models
     wf.put(stream, overwrite=overwrite_opt, **kwargs)
     return {
         "title": f"{wf.namespace}:{wf.title}",

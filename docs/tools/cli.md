@@ -69,8 +69,14 @@ form.
   progress output on stderr, so it pipes cleanly into `jq`.
 - `--read-only` refuses write operations.
 - `--verbose` / `-v` shows full tracebacks instead of a one-line message, and
-  adds the env-file line to the source report described under
-  [Where settings come from](configuration.md#where-settings-come-from).
+  prints the source report described under
+  [Where settings come from](configuration.md#where-settings-come-from) also
+  for a command that succeeds. Without it, only a failing command prints the
+  report.
+- `--log-level LEVEL` sets the log level of osw for this one command:
+  `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` or `OFF`, in any case. It
+  overrides `OSW_LOG_LEVEL`. Without it, the CLI starts at `WARNING`, see
+  [Where messages go](configuration.md#where-messages-go).
 - `--version` / `-V` prints one line with the osw version, the location of
   the osw package and the Python version, then exits, needing no instance or
   credentials.

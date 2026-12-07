@@ -54,9 +54,11 @@ Commands, tools and their configuration are described in the
 
 ## Logging
 
-osw reports what it is doing on the `osw` logger at INFO by default. Levels,
-the `OSW_LOG_LEVEL` environment variable and how to collect the records in your
-own logging setup are described in the
+osw reports what it is doing on the `osw` logger at INFO by default. The `osw`
+command line client starts at WARNING instead. Pass `--log-level INFO` to see
+the INFO records for one command. Levels, the `OSW_LOG_LEVEL` environment
+variable and how to collect the records in your own logging setup are
+described in the
 [Get Started guide](https://opensemanticlab.github.io/osw-python/latest/get-started/#logging).
 
 ## Contributing

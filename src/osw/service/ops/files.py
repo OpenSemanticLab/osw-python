@@ -23,10 +23,20 @@ from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
 
 
-def _file_controller(ctx: Context, title: str) -> WikiFileController:
-    """Build a ``WikiFileController`` bound to ``title`` (a full ``File:`` title)."""
+def _file_controller(ctx: Context, title: str, page=None) -> WikiFileController:
+    """Build a ``WikiFileController`` bound to ``title`` (a full ``File:`` title).
+
+    ``page`` is the ``WtPage`` already read for ``title``. Its jsondata gives
+    the controller the file's name and meta without another request. A page
+    without jsondata, e.g. a file uploaded through MediaWiki itself, gives a
+    controller with the title only.
+    """
+    jsondata = page.get_slot_content("jsondata") if page is not None else None
+    if not isinstance(jsondata, dict):
+        jsondata = {}
     return WikiFileController(
-        osw=ctx.osw, title=title_from_full_title(title), namespace="File"
+        osw=ctx.osw,
+        **{**jsondata, "title": title_from_full_title(title), "namespace": "File"},
     )
 
 
@@ -53,7 +63,7 @@ def get_file_info(ctx: Context, title: str) -> dict:
             "media_type": None,
         }
 
-    wf = _file_controller(ctx, title)
+    wf = _file_controller(ctx, title, page)
     stream = wf.get()
     try:
         size = stream.headers.get("Content-Length")
@@ -91,7 +101,7 @@ def read_file_text(
         raise errors.NotFound(f"File '{title}' does not exist.")
 
     cap = limit if limit is not None else ctx.settings.max_chars
-    wf = _file_controller(ctx, title)
+    wf = _file_controller(ctx, title, page)
     stream = wf.get()
     try:
         raw = stream.read(cap + 1)

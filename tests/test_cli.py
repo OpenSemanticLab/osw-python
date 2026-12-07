@@ -609,6 +609,81 @@ def test_download_file_writes_to_tmp_path(
     assert written.read_bytes() == b"hello world"
 
 
+def test_download_file_with_the_real_controller_writes_the_file(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    """The controller gets a title but no name; get() must still work (#237)."""
+    from types import SimpleNamespace
+
+    from osw.controller.file.wiki import OSW, WikiFileController
+
+    class RawStream(io.BytesIO):
+        """urllib3's response body, whose read() takes decode_content."""
+
+        def read(self, size=-1, decode_content=False):
+            return super().read(size)
+
+    fake_osw, _page = _fake_osw_with_page(exists=True)
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+
+    mw_site = MagicMock()
+    response = MagicMock(headers={}, status_code=200, raw=RawStream(b"hello"))
+    mw_site.connection.get.return_value = response
+    built = {}
+
+    def real_controller(osw, **kwargs):
+        # The real class with the arguments _file_controller passes; only the
+        # session is a placeholder, set after construction so nothing connects.
+        controller = WikiFileController(osw=None, **kwargs)
+        controller.osw = OSW.construct(site=SimpleNamespace(mw_site=mw_site))
+        built.update(kwargs)
+        return controller
+
+    monkeypatch.setattr("osw.cli.ops.WikiFileController", real_controller)
+
+    result = runner.invoke(
+        app,
+        ["file", "download", "File:OSWabc123.txt", "--target-dir", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert built == {"title": "OSWabc123.txt", "namespace": "File"}
+    assert (tmp_path / "OSWabc123.txt").read_bytes() == b"hello"
+
+
+def test_download_file_builds_the_controller_from_the_page_jsondata(
+    runner, configured_env, monkeypatch, tmp_path
+):
+    """The page the existence check read carries the name and meta of the file."""
+    fake_osw, page = _fake_osw_with_page(exists=True)
+    page.get_slot_content.return_value = {
+        "uuid": "527e1d74-18cd-4074-bdaf-38b52d33ab3f",
+        "name": "TestFile",
+        "meta": {"wiki_page": {"title": "OSWabc123.txt", "namespace": "File"}},
+    }
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+
+    wf = MagicMock()
+    wf.title = "OSWabc123.txt"
+    wf.get.return_value = io.BytesIO(b"hello")
+    controller_class = MagicMock(return_value=wf)
+    monkeypatch.setattr("osw.cli.ops.WikiFileController", controller_class)
+
+    result = runner.invoke(
+        app,
+        ["file", "download", "File:OSWabc123.txt", "--target-dir", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    kwargs = controller_class.call_args.kwargs
+    assert kwargs["name"] == "TestFile"
+    assert kwargs["uuid"] == "527e1d74-18cd-4074-bdaf-38b52d33ab3f"
+    assert kwargs["title"] == "OSWabc123.txt"
+    assert kwargs["namespace"] == "File"
+    # The file is still saved under its title, the OSW-ID
+    assert (tmp_path / "OSWabc123.txt").read_bytes() == b"hello"
+
+
 def test_download_file_missing_page_raises_not_found(
     runner, configured_env, monkeypatch, tmp_path
 ):
@@ -753,7 +828,7 @@ def test_instance_flag_unknown_iri_exits_cleanly(runner, monkeypatch, tmp_path):
     assert "Traceback" not in result.stderr
 
 
-def test_successful_command_reports_only_the_credential_source(
+def test_successful_command_reports_no_source(
     runner, configured_env, monkeypatch, tmp_path
 ):
     monkeypatch.chdir(tmp_path)  # no accounts.pwd.yaml to discover
@@ -761,9 +836,7 @@ def test_successful_command_reports_only_the_credential_source(
     result = runner.invoke(app, ["instances", "list"])
 
     assert result.exit_code == 0, result.stderr
-    lines = _banner_lines(result.stderr)
-    assert len(lines) == 1
-    assert lines[0].startswith("[osw] credentials    :")
+    assert _banner_lines(result.stderr) == []
 
 
 def test_verbose_adds_the_env_file_line(runner, configured_env, monkeypatch, tmp_path):
@@ -793,6 +866,50 @@ def test_failing_command_reports_every_source_without_verbose(
     assert lines[1].startswith("[osw] env file       :")
     # The stdio-hang rationale belongs to the MCP server, not to the CLI.
     assert "stdio transport" not in result.stderr
+
+
+def test_failing_op_error_reports_every_source_before_the_error(
+    runner, monkeypatch, tmp_path
+):
+    cred_file = tmp_path / "accounts.yaml"
+    cred_file.write_text(
+        yaml.safe_dump({"wiki-a.example.org": {"username": "a", "password": "b"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OSW_CRED_FILEPATH", str(cred_file))
+    monkeypatch.chdir(tmp_path)
+    config.reset()
+
+    result = runner.invoke(app, ["--instance", "nope.example.org", "instances", "list"])
+
+    assert result.exit_code == 3  # UnknownInstance
+    lines = result.stderr.strip().splitlines()
+    assert lines[0].startswith("[osw] credential file:")
+    assert lines[1].startswith("[osw] env file       :")
+    assert lines[2].startswith("UnknownInstance:")
+
+
+def test_failing_verbose_command_reports_each_source_once(
+    runner, monkeypatch, tmp_path
+):
+    cred_file = tmp_path / "accounts.yaml"
+    cred_file.write_text(
+        yaml.safe_dump({"wiki-a.example.org": {"username": "a", "password": "b"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OSW_CRED_FILEPATH", str(cred_file))
+    monkeypatch.chdir(tmp_path)
+    config.reset()
+
+    result = runner.invoke(
+        app, ["--verbose", "--instance", "nope.example.org", "instances", "list"]
+    )
+
+    assert result.exit_code == 3  # UnknownInstance
+    lines = _banner_lines(result.stderr)
+    assert len(lines) == 2
+    assert lines[0].startswith("[osw] credential file:")
+    assert lines[1].startswith("[osw] env file       :")
 
 
 # -- status reports a credential-file username too (regression, Change 2) -------
@@ -1010,3 +1127,106 @@ def test_misspelled_command_option_keeps_clicks_suggestion(runner):
     combined = _usage_error(result)
     assert "--jsondata" in combined
     assert "before the command" not in combined
+
+
+def test_entity_put_reports_the_reason_of_a_failed_store(
+    runner, configured_env, monkeypatch
+):
+    """The CLI shows why store_entity refused, not just the failed titles."""
+    from opensemantic.core.v1 import AnnotationProperty
+
+    from osw.core import OSW
+    from osw.service.ops import entities
+
+    fake_osw = MagicMock()
+    fake_osw.fetch_schema.return_value = MagicMock(error_messages=[])
+    fake_osw.store_entity.side_effect = OSW.StoreEntityPartialError(
+        OSW.StoreEntityResult(
+            change_id="c1",
+            pages={},
+            failed={
+                "Property:NewName": ValueError(
+                    "move the page 'Property:OldName' to 'Property:NewName'"
+                )
+            },
+        )
+    )
+    monkeypatch.setattr("osw.service.context.OswExpress", lambda **kwargs: fake_osw)
+    monkeypatch.setattr(
+        entities, "_resolve_category_class", lambda category: AnnotationProperty
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "entity",
+            "put",
+            "Category:Property",
+            "--jsondata",
+            '{"name": "NewName", "label": [{"text": "x"}]}',
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "move the page" in result.stderr
+    assert "Property:OldName" in result.stderr
+
+
+# -- --log-level sets osw's log level for one call (issue #242) ---------------
+@pytest.fixture
+def _restore_osw_log_level():
+    """--log-level changes the level of the process-wide osw logger, so each
+    test puts the level back for the tests after it."""
+    logger = logging.getLogger("osw")
+    level, ours = logger.level, osw._level_is_ours
+    yield logger
+    logger.setLevel(level)
+    osw._level_is_ours = ours
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [("DEBUG", logging.DEBUG), ("info", logging.INFO), ("OFF", osw.OFF)],
+)
+def test_log_level_option_sets_the_osw_log_level(
+    runner, _restore_osw_log_level, value, expected
+):
+    """The flag needs no instance: --help after the command stops before a
+    connection, and the root callback has already run by then."""
+    result = runner.invoke(app, ["--log-level", value, "status", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert _restore_osw_log_level.level == expected
+
+
+def test_log_level_option_overrides_the_environment_variable(
+    runner, monkeypatch, _restore_osw_log_level
+):
+    """OSW_LOG_LEVEL is read once at import. A flag typed for one call is the
+    more specific choice, so it wins."""
+    monkeypatch.setenv("OSW_LOG_LEVEL", "WARNING")
+    _restore_osw_log_level.setLevel(logging.WARNING)
+
+    result = runner.invoke(app, ["--log-level", "DEBUG", "status", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert _restore_osw_log_level.level == logging.DEBUG
+
+
+def test_log_level_option_rejects_an_unknown_level(runner, _restore_osw_log_level):
+    level_before = _restore_osw_log_level.level
+
+    result = runner.invoke(app, ["--log-level", "LOUD", "status", "--help"])
+
+    assert result.exit_code == 2
+    assert "LOUD" in _usage_error(result)
+    assert _restore_osw_log_level.level == level_before
+
+
+def test_log_level_option_after_command_names_the_correct_form(runner):
+    result = runner.invoke(app, ["status", "--log-level", "DEBUG"])
+
+    assert result.exit_code != 0
+    combined = _usage_error(result)
+    assert "--log-level <level>" in combined
+    assert "before the command" in combined

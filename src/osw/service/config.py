@@ -578,10 +578,11 @@ def log_config_sources(stream=None, verbose: bool = True) -> None:
     the CLI's failure path, which prints the env-file line (via
     :func:`log_env_file_source`) after this one has already run.
 
-    ``verbose`` defaults to ``True``, which keeps both lines. The CLI passes
-    ``verbose=False`` for a successful, non-verbose command, and prints the
-    env-file line separately (via :func:`log_env_file_source`) on failure or
-    when the user passed ``--verbose``. The MCP server writes both lines to a
+    ``verbose`` defaults to ``True``, which keeps both lines. With
+    ``--verbose`` the CLI prints both lines to stderr. Without it, the CLI
+    writes the credential line to a buffer with ``verbose=False`` and shows
+    the buffer, followed by the env-file line (via
+    :func:`log_env_file_source`), only when the command fails. The MCP server writes both lines to a
     buffer instead of stderr and shows them only when ``OSW_VERBOSE`` is set
     or the server fails to start.
 
@@ -920,6 +921,19 @@ def get_active_domain() -> Optional[str]:
 def derive_domain(iri: str) -> str:
     """Return the bare domain of ``iri``, stripping a scheme and path if present."""
     return _derive_domain(iri)
+
+
+def derive_connect_domain(iri: str) -> str:
+    """Return the domain argument for ``OswExpress`` that connects to ``iri``.
+
+    This is the bare domain, prefixed with ``http://`` when ``iri`` names that
+    scheme, so that an http-only wiki (e.g. a local test wiki) is not reached
+    over https.
+    """
+    domain = _derive_domain(iri)
+    if iri.lower().startswith("http://"):
+        return f"http://{domain}"
+    return domain
 
 
 def set_active_instance(iri: str) -> None:

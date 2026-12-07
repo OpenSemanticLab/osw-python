@@ -50,11 +50,21 @@ class _RenamedFile:
         return getattr(self._fh, item)
 
 
-def _file_controller(ctx: Context, title: Optional[str] = None) -> WikiFileController:
-    """Build a ``WikiFileController``, optionally bound to a full title."""
+def _file_controller(
+    ctx: Context, title: Optional[str] = None, page=None
+) -> WikiFileController:
+    """Build a ``WikiFileController``, optionally bound to a full title.
+
+    ``page`` is the ``WtPage`` already read for ``title``. Its jsondata gives
+    the controller the file's name and meta without another request.
+    """
     if title:
+        jsondata = page.get_slot_content("jsondata") if page is not None else None
+        if not isinstance(jsondata, dict):
+            jsondata = {}
         return WikiFileController(
-            osw=ctx.osw, title=title_from_full_title(title), namespace="File"
+            osw=ctx.osw,
+            **{**jsondata, "title": title_from_full_title(title), "namespace": "File"},
         )
     return WikiFileController(osw=ctx.osw)
 
@@ -81,7 +91,7 @@ def download_file(
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
 
-    wf = _file_controller(ctx, title)
+    wf = _file_controller(ctx, title, page)
     dest_dir = Path(target_dir) if target_dir else Path.cwd()
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / wf.title
@@ -271,7 +281,7 @@ def status_instances(ctx: Context) -> dict:
                 # Not ctx.osw: that one is cached and bound to the active
                 # instance. These connections are ours alone, so we close each
                 # one instead of leaving it open for the rest of the command.
-                connection = ctx.osw_for(config.derive_domain(iri))
+                connection = ctx.osw_for(config.derive_connect_domain(iri))
                 entry["connected"] = True
                 _close_quietly(connection, iri)
         except Exception as exc:

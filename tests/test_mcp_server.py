@@ -75,7 +75,12 @@ def test_every_mcp_surface_op_is_registered_and_no_others(monkeypatch):
 
     names = _tool_names(server.create_server())
 
-    expected = {op.name for op in iter_operations(surface="mcp", include_writes=True)}
+    expected = {
+        op.name
+        for op in iter_operations(
+            surface="mcp", include_writes=True, settings=config.get_settings()
+        )
+    }
     assert expected  # the comparison below must not pass vacuously
     assert names == expected
 

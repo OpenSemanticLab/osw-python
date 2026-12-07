@@ -105,11 +105,13 @@ set wins:
 | `OSW_PASSWORD` | `OSL_PASSWORD` | Login password |
 | `OSW_CRED_FILEPATH` | `OSW_MCP_CRED_FILEPATH`, `OSL_CRED_FILEPATH` | YAML credential file, keyed by iri (falls back to `accounts.pwd.yaml` in the working directory, CLI only). A leading `~` is expanded. A relative path is accepted; the MCP server resolves it at startup against the working directory its client chose, and the source report shows the full path |
 | `OSW_ENV_FILE` | `OSW_MCP_ENV_FILE` | `.env` file to load |
-| `OSW_READ_ONLY` | `OSW_MCP_READ_ONLY` | `true` refuses every write |
+| `OSW_READ_ONLY` | `OSW_MCP_READ_ONLY` | `true` refuses every write to the wiki. Downloads to disk (`download_file_to_dir`, `osw file download`) stay available |
 | `OSW_SPARQL_ENDPOINT` | | Endpoint for `sparql` queries |
 | `OSW_STATE_DIR` | `OSW_MCP_STATE_DIR` | Where the provenance ledger is kept. Must be an absolute path; a leading `~` is expanded |
 | `OSW_MAX_RESULTS` | `OSW_MCP_MAX_RESULTS` | Default result cap (100) |
 | `OSW_MAX_CHARS` | `OSW_MCP_MAX_CHARS` | Result size cap in characters (100000) |
+| `OSW_FILES_DIR` | `OSW_MCP_FILES_DIR` | MCP server only. Directory the `download_file_to_dir` and `upload_file_from_dir` tools read from and write to, by bare file name. Must be an absolute path and an existing directory; a leading `~` is expanded. Unset: those two tools are not registered. See [Files](mcp.md#files) |
+| `OSW_MAX_FILE_BYTES` | `OSW_MCP_MAX_FILE_BYTES` | MCP server only. Largest file in bytes that a resource read or `upload_file_content` moves inline (10000000) |
 | `OSW_VERBOSE` | `OSW_MCP_VERBOSE` | `true` prints the configuration source report |
 | `OSW_PERSON_IRI` | | Page name of the operator's own Person entity, read by the osl-tasks skill to filter tasks by actionee |
 | `OSW_TASK_CATEGORY` | | Category a newly created task is written to, read by the osl-tasks skill |

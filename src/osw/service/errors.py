@@ -13,7 +13,8 @@ Exit codes are grouped by category, not unique per subclass:
 * ``3`` -- invalid input: an argument is malformed, does not validate, or
   does not resolve (:class:`SchemaError`, :class:`ClassNotFound`,
   :class:`ValidationError`, :class:`UnknownInstance`, :class:`InvalidSlot`,
-  :class:`InvalidContent`, :class:`SlotMissing`, :class:`BinaryContent`).
+  :class:`InvalidContent`, :class:`SlotMissing`, :class:`BinaryContent`,
+  :class:`InvalidInput`, :class:`TooLarge`).
 * ``4`` -- refused/blocked: disallowed by a provenance or safety guard
   (:class:`ExternalDeleteBlocked`, :class:`ReadOnly`).
 * ``5`` -- not configured: required configuration is missing
@@ -121,12 +122,38 @@ class SlotMissing(OpError):
 class BinaryContent(OpError):
     """A file's bytes do not decode under the requested text encoding.
 
-    Raised by ``read_file_text`` when the requested file is not text; the mcp
-    surface cannot return raw bytes, so the caller must use the CLI instead.
+    Raised by ``read_file_text`` when the requested file is not text; the
+    caller should read the binary ``osw-file://<title>`` MCP resource or use
+    ``osw file download`` instead.
     """
 
     type = "BinaryContent"
     exit_code = 3
+
+
+class InvalidInput(OpError):
+    """An argument is malformed, e.g. a file name that is not a bare name or
+    content that is not valid base64."""
+
+    type = "InvalidInput"
+    exit_code = 3
+
+
+class TooLarge(OpError):
+    """A file is larger than the configured ``max_file_bytes``."""
+
+    type = "TooLarge"
+    exit_code = 3
+
+
+class FileAccessError(OpError):
+    """A local file operation in the files directory failed.
+
+    The message names the file name and the error kind only, never a path.
+    """
+
+    type = "FileAccessError"
+    exit_code = 1
 
 
 class StoreFailed(OpError):

@@ -38,6 +38,8 @@ ENV_READ_ONLY = ("OSW_READ_ONLY", "OSW_MCP_READ_ONLY")
 ENV_STATE_DIR = ("OSW_STATE_DIR", "OSW_MCP_STATE_DIR")
 ENV_MAX_RESULTS = ("OSW_MAX_RESULTS", "OSW_MCP_MAX_RESULTS")
 ENV_MAX_CHARS = ("OSW_MAX_CHARS", "OSW_MCP_MAX_CHARS")
+ENV_FILES_DIR = ("OSW_FILES_DIR", "OSW_MCP_FILES_DIR")
+ENV_MAX_FILE_BYTES = ("OSW_MAX_FILE_BYTES", "OSW_MCP_MAX_FILE_BYTES")
 ENV_FILE = ("OSW_ENV_FILE", "OSW_MCP_ENV_FILE")
 ENV_VERBOSE = ("OSW_VERBOSE", "OSW_MCP_VERBOSE")
 ENV_TASK_CATEGORY = ("OSW_TASK_CATEGORY",)
@@ -67,6 +69,8 @@ _ENV_BY_FIELD: dict[str, tuple[str, ...]] = {
     "state_dir": ENV_STATE_DIR,
     "max_results": ENV_MAX_RESULTS,
     "max_chars": ENV_MAX_CHARS,
+    "files_dir": ENV_FILES_DIR,
+    "max_file_bytes": ENV_MAX_FILE_BYTES,
     "verbose": ENV_VERBOSE,
     "task_category": ENV_TASK_CATEGORY,
     "person_category": ENV_PERSON_CATEGORY,
@@ -110,6 +114,13 @@ class Settings(BaseModel):
     state_dir: Optional[str] = None
     max_results: int = Field(default=100, gt=0)
     max_chars: int = Field(default=100_000, gt=0)
+    # Opt-in directory the file transfer tools of the MCP server may read from
+    # and write to, addressed by bare file name only. Unset: those tools are
+    # not registered.
+    files_dir: Optional[str] = None
+    # Largest file, in bytes, the MCP server moves through a resource read or
+    # an inline (base64) upload.
+    max_file_bytes: int = Field(default=10_000_000, gt=0)
     # Only controls the startup configuration report. No tool or command
     # reads it, and Settings.redacted() deliberately does not expose it.
     verbose: bool = False
@@ -161,7 +172,7 @@ class Settings(BaseModel):
             )
         return value
 
-    @field_validator("state_dir")
+    @field_validator("state_dir", "files_dir")
     @classmethod
     def _validate_state_dir(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -786,6 +797,7 @@ def load(strict: bool = True) -> Settings:
         cred_filepath=cred_filepath,
         sparql_endpoint=_first_env(ENV_SPARQL_ENDPOINT),
         state_dir=_first_env(ENV_STATE_DIR),
+        files_dir=_first_env(ENV_FILES_DIR),
         task_category=_first_env(ENV_TASK_CATEGORY),
         person_category=_first_env(ENV_PERSON_CATEGORY),
         project_category=_first_env(ENV_PROJECT_CATEGORY),
@@ -805,6 +817,9 @@ def load(strict: bool = True) -> Settings:
     max_chars_raw = _first_env(ENV_MAX_CHARS)
     if max_chars_raw is not None and max_chars_raw.strip():
         kwargs["max_chars"] = max_chars_raw
+    max_file_bytes_raw = _first_env(ENV_MAX_FILE_BYTES)
+    if max_file_bytes_raw is not None and max_file_bytes_raw.strip():
+        kwargs["max_file_bytes"] = max_file_bytes_raw
     verbose_raw = _first_env(ENV_VERBOSE)
     if verbose_raw is not None and verbose_raw.strip():
         kwargs["verbose"] = verbose_raw

@@ -371,7 +371,9 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 suffix = ""
         if self.suffix is None:
             self.suffix = suffix
-        self.name = self.name.removesuffix(self.suffix)
+        # A controller built from a title alone, as for a download, has no name
+        if self.name is not None:
+            self.name = self.name.removesuffix(self.suffix)
         # Set the title from OSW-ID + suffix, e.g.,
         # "OSWeedfa07ad404421b8622e0099624d254.png"
         if self.title is None:

@@ -367,7 +367,10 @@ class WikiFileController(model.WikiFile, RemoteFileController):
 
         Raises before anything is uploaded when the name or label this upload
         would set differs from a stored one. The stored value wins otherwise;
-        a value the page does not have yet is filled in from this upload.
+        a value the page does not have yet is filled in from this upload. A
+        label the caller did not give never conflicts: the stored label stays,
+        or the file name label fills in when the stored one is missing or is
+        the "Unnamed file" placeholder.
         """
         new_name = wf_params.get("name", self.name)
         new_label = wf_params.get("label", self.label)
@@ -378,7 +381,14 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 conflicts.append(f"name: stored '{stored_name}', new '{new_name}'")
             wf_params["name"] = stored_name
         stored_label = stored.get("label")
-        if stored_label:
+        label_given = "label" in wf_params
+        default_key = _label_key([model.Label(text="Unnamed file")])
+        if stored_label and not label_given:
+            # No label asked for: the stored one stays, unless it is only the
+            # placeholder, which the file name label replaces.
+            if _label_key(stored_label) != default_key:
+                wf_params["label"] = [model.Label(**label) for label in stored_label]
+        elif stored_label:
             if _label_key(stored_label) != _label_key(new_label):
                 conflicts.append(
                     f"label: stored {_label_text(_label_key(stored_label))}, "

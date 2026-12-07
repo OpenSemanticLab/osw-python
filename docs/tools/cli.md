@@ -121,6 +121,10 @@ language twice is refused with a `ValidationError`. A label given this way
 counts as the new label in the rules above: with `--no-overwrite-meta`, a label
 that differs from the stored one is refused before anything is uploaded.
 
+With `--no-overwrite-meta` and no label given, the stored label is kept and
+never causes a refusal. When the page has no label, or only the placeholder
+"Unnamed file", the file name is used as the label.
+
 ## Tasks and projects
 
 There is no dedicated command group for tasks. Reading local todos into an

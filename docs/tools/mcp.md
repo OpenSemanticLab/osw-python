@@ -253,6 +253,9 @@ host path.
     replaces the default label (the file name) and counts as the new label in
     the rules above, so with `overwrite_meta=false` a label that differs from
     the stored one is refused before anything is uploaded.
+    When no label is given, the stored label is kept and never causes a
+    refusal. When the page has no label, or only the placeholder "Unnamed
+    file", the file name is used as the label.
   Errors and results never contain a path.
 
 ```json

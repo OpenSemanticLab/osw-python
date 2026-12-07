@@ -342,7 +342,7 @@ def test_cli_and_mcp_refuse_a_metadata_conflict_the_same_way(
     refusal = cli_message[cli_message.index(start) :]
     assert refusal.startswith(start)
     assert "name: stored 'old_name', new 'new_name'" in refusal
-    assert "label: stored 'Old label', new 'new_name.txt'" in refusal
+    assert "label:" not in refusal  # no label given, so none can conflict
     assert "overwrite_meta=true" in refusal
     # the same sentence reaches the MCP client
     assert refusal in mcp_message
@@ -662,3 +662,48 @@ def test_labels_is_not_a_path_like_parameter():
     from osw.service.registry import PATH_LIKE_NAMES
 
     assert "labels" not in PATH_LIKE_NAMES
+
+
+# -- no label given on an existing page, overwrite_meta=false -----------------
+
+
+def _put_without_label(jsondata):
+    fake = _fake_osw_with_stored(jsondata)
+    wf = _controller(fake, title="old_name.txt")
+    wf.put(_stream("new.txt"), overwrite_meta=False, name="old_name")
+    fake.mw_site.upload.assert_called_once()
+    return _stored(fake)
+
+
+def test_no_label_given_keeps_the_stored_label_without_conflict():
+    entity = _put_without_label(_stored_jsondata())
+
+    assert [label.text for label in entity.label] == ["Old label"]
+
+
+def test_no_label_given_replaces_the_unnamed_file_placeholder():
+    entity = _put_without_label(
+        _stored_jsondata(label=[{"text": "Unnamed file", "lang": "en"}])
+    )
+
+    assert [label.text for label in entity.label] == ["new.txt"]
+
+
+def test_no_label_given_fills_in_when_the_stored_page_has_no_label():
+    stored = _stored_jsondata()
+    del stored["label"]
+
+    entity = _put_without_label(stored)
+
+    assert [label.text for label in entity.label] == ["new.txt"]
+
+
+def test_a_given_label_that_differs_is_still_refused_before_upload():
+    message = _refused(
+        _fake_osw_with_stored(_stored_jsondata()),
+        overwrite=TRUE,
+        overwrite_meta=False,
+        meta={"name": "old_name", "label": [model.Label(text="new.txt")]},
+    )
+
+    assert "label: stored 'Old label', new 'new.txt'" in message

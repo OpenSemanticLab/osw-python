@@ -433,3 +433,28 @@ def test_overwrite_meta_is_not_a_path_like_parameter():
     from osw.service.registry import PATH_LIKE_NAMES
 
     assert "overwrite_meta" not in PATH_LIKE_NAMES
+
+
+def test_keep_meta_fills_in_values_the_stored_page_lacks():
+    fake = _fake_osw_with_stored({"uuid": STORED_UUID, "type": ["Category:X"]})
+    wf = _controller(fake, title="old_name.txt")
+
+    wf.put(_stream("new_name.txt"), overwrite_meta=False, **NEW)
+
+    entity = _stored(fake)
+    assert str(entity.uuid) == STORED_UUID
+    assert entity.name == "new_name"
+    assert [label.text for label in entity.label] == ["New label"]
+    assert fake.store_entity.call_args[0][0].overwrite == TRUE
+
+
+def test_keep_meta_without_conflict_still_keeps_stored_values():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+    wf = _controller(fake, title="old_name.txt")
+
+    wf.put(_stream("new_name.txt"), overwrite_meta=False, **SAME)
+
+    entity = _stored(fake)
+    assert entity.name == "old_name"
+    assert [label.text for label in entity.label] == ["Old label"]
+    assert fake.store_entity.call_args[0][0].overwrite == TRUE

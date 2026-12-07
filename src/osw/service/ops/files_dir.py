@@ -172,6 +172,7 @@ def upload_file_from_dir(
     title: Optional[str] = None,
     name: Optional[str] = None,
     overwrite: bool = True,
+    overwrite_meta: Optional[bool] = None,
 ) -> dict:
     """Upload a file from the operator-configured files directory to the wiki.
 
@@ -181,7 +182,10 @@ def upload_file_from_dir(
     ``file_name``). Use this for large files; for small binary content a
     client already holds, upload_file_content is simpler. Records the page in
     the provenance ledger. Returns the title, the file name, the size in
-    bytes and the url, never a path.
+    bytes and the url, never a path. On an existing page, overwrite=false
+    refuses the upload. overwrite_meta decides whether the name and label are
+    replaced (default: follows overwrite); with overwrite_meta=false the
+    upload is refused when the name or label would change.
     """
     src = _resolve_name(ctx.settings, file_name)
     try:
@@ -199,7 +203,7 @@ def upload_file_from_dir(
     else:
         wf = WikiFileController(osw=ctx.osw)
     try:
-        upload_from_file(wf, src, name, overwrite)
+        upload_from_file(wf, src, name, overwrite, overwrite_meta)
         size = src.stat().st_size
     except OSError as exc:
         raise _access_error("read", src.name, exc) from None

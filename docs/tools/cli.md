@@ -87,6 +87,29 @@ help.
 
 Failures exit non-zero with a short message on stderr and no traceback.
 
+### Uploading over an existing file page
+
+`osw file upload` takes `--overwrite/--no-overwrite` (default: overwrite) and
+`--overwrite-meta/--no-overwrite-meta` (default: follows `--overwrite`). The
+page keeps its uuid in every case. The checks run before any byte is sent.
+
+- `--no-overwrite` on an existing page is refused. Use `--overwrite` to replace
+  the file. Before this change, `--no-overwrite` still replaced the file bytes,
+  so it no longer does that.
+- `--no-overwrite` together with `--overwrite-meta` contradicts itself and is
+  refused. The error names both options.
+- `--overwrite` with `--overwrite-meta` unset: the file and the metadata (name
+  and label) are replaced.
+- `--overwrite --no-overwrite-meta`: the file is replaced and the stored name
+  and label are kept, unless the upload would set a different name or label. In
+  that case it is refused, and the error names the stored and the new values
+  and suggests `--overwrite-meta`.
+- A page that does not exist yet is created. Its uuid is read from the title
+  when the title is an OSW-ID, otherwise it is generated.
+
+The label of a new upload defaults to the file name, for example `photo.png`.
+The same rules apply to `osw file write`.
+
 ## Tasks and projects
 
 There is no dedicated command group for tasks. Reading local todos into an

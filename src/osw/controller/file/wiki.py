@@ -256,6 +256,12 @@ class WikiFileController(model.WikiFile, RemoteFileController):
             if "." in name:
                 suffix = "." + name.split(".")[-1]
             self._init(name, suffix)
+            # put_from() has already replaced the default with the source label,
+            # so a label that still equals the default was never chosen.
+            if kwargs.get("label") is None and self.label == [
+                model.Label(text="Unnamed file")
+            ]:
+                self.label = [model.Label(text=name)]
 
         # file_page = self.osw._site.get_page(
         #   WtSite.GetPageParam(titles=[file_page_name])

@@ -245,6 +245,14 @@ host path.
   - A page that does not exist yet is created. Its uuid is read from the title
     when the title is an OSW-ID, otherwise it is generated. The label defaults
     to the file name, for example `photo.png`.
+  - **Labels:** `upload_file_content`, `upload_file_from_dir` and
+    `write_file_text` take `labels`, a list of objects with `text` and `lang`.
+    `lang` defaults to `en` and the list can hold one entry per language. The
+    wiki label model supports `en` and `de`. An empty text, another language
+    or the same language twice is refused with a `ValidationError`. `labels`
+    replaces the default label (the file name) and counts as the new label in
+    the rules above, so with `overwrite_meta=false` a label that differs from
+    the stored one is refused before anything is uploaded.
   Errors and results never contain a path.
 
 ```json

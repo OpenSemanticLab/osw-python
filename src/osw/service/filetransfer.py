@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from osw.controller.file.wiki import WikiFileController
-from osw.core import OverwriteOptions
+from osw.core import OverwriteOptions, model
 
 
 class _RenamedFile:
@@ -53,15 +53,19 @@ def upload_from_file(
     name: Optional[str],
     overwrite: bool,
     overwrite_meta: Optional[bool] = None,
+    labels: Optional[List[model.Label]] = None,
 ) -> None:
     """Upload the local file ``src`` through ``wf``.
 
     ``name`` sets the uploaded file's base name (default: ``src.name``).
     ``overwrite_meta`` is passed on to ``WikiFileController.put()`` and left
-    out when unset, so it follows ``overwrite``.
+    out when unset, so it follows ``overwrite``. ``labels`` are validated label
+    models (see :func:`osw.service.labels.build_labels`).
     """
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     with open(src, "rb") as fh:
         stream = _RenamedFile(fh, name or src.name)
         kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
+        if labels:
+            kwargs["label"] = labels
         wf.put(stream, overwrite=overwrite_opt, **kwargs)

@@ -93,7 +93,7 @@ def _label_key(labels: Any) -> List[Tuple[Optional[str], Optional[str]]]:
             key.append((label.get("text"), label.get("lang") or "en"))
         else:
             key.append((label.text, getattr(label, "lang", None) or "en"))
-    return key
+    return sorted(key, key=lambda item: (item[1] or "", item[0] or ""))
 
 
 def _label_text(key: List[Tuple[Optional[str], Optional[str]]]) -> str:
@@ -389,8 +389,10 @@ class WikiFileController(model.WikiFile, RemoteFileController):
             raise errors.ValidationError(
                 f"'{full_title}' already has different metadata ("
                 + "; ".join(conflicts)
-                + "). Nothing was uploaded. Use overwrite_meta=true to replace "
-                "the stored metadata, or pass the stored values."
+                + "). Nothing was uploaded. Use overwrite_meta=true (CLI: "
+                "--overwrite-meta) to replace the stored metadata, or pass the "
+                "stored values: name, and the label option (CLI: --label, MCP: "
+                "labels)."
             )
 
     def put_from(self, other: FileController, **kwargs: Dict[str, Any]):

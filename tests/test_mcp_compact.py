@@ -218,3 +218,60 @@ def test_tool_description_names_what_the_result_leaves_out(monkeypatch):
 
 def test_instructions_describe_the_compact_results():
     assert "compact JSON" in server.INSTRUCTIONS
+
+
+# --- guard: the rules above must name real ops and real result fields -------
+#
+# ``OMIT``, ``_NOTES`` and the op-specific rules in ``compact_result`` refer to
+# ops and result keys by name. If an op or a result key is renamed, the rule
+# matches nothing and the result is silently no longer compact. These tests
+# read the op functions themselves, so a rename makes them fail.
+
+#: Result keys that ``compact_result`` handles per op beyond ``OMIT``.
+_OP_SPECIFIC_KEYS: dict[str, tuple[str, ...]] = {
+    "set_slot": ("changed",),
+    "search_ask": ("rows", "titles"),
+}
+
+
+def _mcp_ops() -> dict:
+    import osw.service.ops  # noqa: F401  (registers the ops)
+    from osw.service.registry import iter_operations
+
+    return {op.name: op for op in iter_operations(surface="mcp")}
+
+
+def _result_keys(fn) -> set[str]:
+    """String keys of the dict literals in the source of ``fn``."""
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    return {
+        key.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Dict)
+        for key in node.keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str)
+    }
+
+
+def test_rules_name_registered_mcp_ops():
+    names = set(_mcp_ops())
+    rule_ops = (
+        set(compact.OMIT)
+        | set(compact._NOTES)
+        | set(compact.UNCHANGED)
+        | set(_OP_SPECIFIC_KEYS)
+    )
+    assert rule_ops - names == set()
+
+
+@pytest.mark.parametrize(
+    "op_name, key",
+    [(op, key) for op, keys in compact.OMIT.items() for key in keys]
+    + [(op, key) for op, keys in _OP_SPECIFIC_KEYS.items() for key in keys],
+)
+def test_omitted_keys_are_keys_of_the_op_result(op_name, key):
+    assert key in _result_keys(_mcp_ops()[op_name].fn)

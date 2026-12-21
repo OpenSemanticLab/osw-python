@@ -411,58 +411,47 @@ def merge_generated_jsonld_context(schema: dict, generated_context: Any) -> None
     schema["@context"] = context_list
 
 
-def strip_root_members_superseded_by_generated(
-    root_schema: dict, generated_schema: dict
-) -> bool:
-    """Removes the root members the generated section defines.
+def strip_root_identity_members(root_schema: dict, generated_schema: dict) -> bool:
+    """Removes the page identity from the root when the generated section defines it.
 
-    Port of osl.util.stripRootMembersSupersededByGenerated in PageBot.js. A member
-    declared at root takes precedence over the same member pulled in through
-    allOf, so a copy of the generated members at root would shadow the freshly
-    generated ones. Containers are searched recursively, manual siblings stay.
-    Members that are written to root on purpose are skipped. The allOf entries that
-    the generated section repeats are removed from root. Modifies root_schema in
-    place and returns True when anything was removed.
+    Port of osl.util.stripRootIdentityMembers in PageBot.js. The root holds the
+    hand-written schema and wins over the generated section, also where it covers
+    a generated member only partially, so root members are not removed because
+    the generated section defines them too. Two exceptions, both left at root by
+    schemas from before the definitions section mode and inherited by a copied
+    category: the page identity, 'uuid' and the default of properties.type, which
+    derives from the page, so a differing root value is always wrong and an equal
+    one changes nothing, and root allOf refs that the generated section repeats,
+    which add nothing to the conjunction but keep a parent after it was removed
+    from subclass_of. Modifies root_schema in place and returns True when anything
+    was removed.
     """
-    promoted_to_root = {
-        "title",
-        "title*",
-        "description",
-        "description*",
-        "@context",
-        "$defs",
-        "allOf",
-        "$ref",
-        "$comment",
-    }
     removed = False
-
-    def strip(target, generated, is_root):
-        nonlocal removed
-        if not isinstance(target, dict) or not isinstance(generated, dict):
-            return
-        for key in list(generated.keys()):
-            if is_root and key in promoted_to_root:
-                continue
-            if key not in target:
-                continue
-            if isinstance(generated[key], dict) and isinstance(target[key], dict):
-                strip(target[key], generated[key], False)
-                if len(target[key]) == 0:
-                    del target[key]
-                    removed = True
-            else:
-                del target[key]
-                removed = True
-
-    strip(root_schema, generated_schema, True)
-
+    if "uuid" in root_schema and "uuid" in generated_schema:
+        del root_schema["uuid"]
+        removed = True
+    root_type = (root_schema.get("properties") or {}).get("type")
+    generated_type = (generated_schema.get("properties") or {}).get("type")
+    if (
+        isinstance(root_type, dict)
+        and "default" in root_type
+        and isinstance(generated_type, dict)
+        and "default" in generated_type
+    ):
+        del root_type["default"]
+        removed = True
+        # the containers only existed to hold the default, so drop them too
+        if not root_type:
+            del root_schema["properties"]["type"]
+        if not root_schema["properties"]:
+            del root_schema["properties"]
     generated_allof = generated_schema.get("allOf")
-    generated_allof = generated_allof if isinstance(generated_allof, list) else []
-    if isinstance(root_schema.get("allOf"), list) and generated_allof:
-        generated_refs = [
-            e["$ref"] for e in generated_allof if isinstance(e, dict) and e.get("$ref")
-        ]
+    generated_refs = [
+        e["$ref"]
+        for e in (generated_allof if isinstance(generated_allof, list) else [])
+        if isinstance(e, dict) and e.get("$ref")
+    ]
+    if isinstance(root_schema.get("allOf"), list) and generated_refs:
         kept = [
             e
             for e in root_schema["allOf"]
@@ -2770,9 +2759,7 @@ class OSW(BaseModel):
                         SCHEMA_GEN_DEF_KEY
                     )
                     if definitions and isinstance(generated_section, dict):
-                        strip_root_members_superseded_by_generated(
-                            new_schema, generated_section
-                        )
+                        strip_root_identity_members(new_schema, generated_section)
                     page.set_slot_content("jsonschema", new_schema)
             if param.offline is False and not kept_existing:
                 page.edit(

@@ -10,6 +10,8 @@ Each test below names the reference behaviour it pins. The known deviations are
 pinned as well, so that a change to them is a deliberate one.
 """
 
+import json
+
 import pytest
 
 from osw.core import (
@@ -17,7 +19,7 @@ from osw.core import (
     merge_generated_jsonld_context,
     remove_generated_schema_section,
     reset_generated_jsonld_context,
-    strip_root_members_superseded_by_generated,
+    strip_root_identity_members,
 )
 from tests.schema_harness import (
     GEN_POINTER,
@@ -217,84 +219,94 @@ def test_reset_and_merge_keep_the_reference_of_a_former_parent():
 
 
 # ---------------------------------------------------------------------------
-# strip_root_members_superseded_by_generated
+# strip_root_identity_members
 # ---------------------------------------------------------------------------
 
 
-def test_strip_retires_a_root_copy_but_keeps_manual_siblings():
+def test_strip_retires_the_identity_of_a_copied_category():
     """The reference case from PageBot.js: a copied category.
 
     A member at root takes precedence over the same member pulled in through
-    allOf, so the root copy of 'default' typed instances as the source category.
-    The siblings on the same object are hand written and have to survive.
+    allOf, so the root copy of uuid and the 'default' of type typed instances as
+    the source category. The siblings on the same object are hand written and
+    have to survive.
     """
     root = {
+        "uuid": "source-uuid",
         "properties": {
             "type": {
                 "default": ["Category:Source"],
                 "items": {"type": "string"},
                 "minItems": 1,
-            }
-        }
+            },
+            "hand": {"type": "string"},
+        },
     }
-    generated = {"properties": {"type": {"default": ["Category:Copy"]}}}
+    generated = {
+        "uuid": "copy-uuid",
+        "properties": {"type": {"default": ["Category:Copy"]}},
+    }
 
-    assert strip_root_members_superseded_by_generated(root, generated) is True
+    assert strip_root_identity_members(root, generated) is True
+    assert "uuid" not in root
     assert root["properties"]["type"] == {"items": {"type": "string"}, "minItems": 1}
+    assert root["properties"]["hand"] == {"type": "string"}
 
 
-def test_strip_drops_a_container_that_only_held_generated_members():
-    root = {"properties": {"gen": {"type": "number"}}}
-    generated = {"properties": {"gen": {"type": "number"}}}
+def test_strip_drops_containers_that_only_held_the_type_default():
+    root = {"properties": {"type": {"default": ["Category:X"]}}}
+    generated = {"properties": {"type": {"default": ["Category:X"]}}}
 
-    strip_root_members_superseded_by_generated(root, generated)
-
+    assert strip_root_identity_members(root, generated) is True
     assert "properties" not in root
 
 
-def test_strip_skips_the_members_promoted_to_root():
+def test_strip_keeps_a_partial_override_of_a_generated_property():
+    """Issue 60: a root definition overrides a generated one, also partially.
+
+    The real case is CyclingDataRow, whose root sets the PascalCase title
+    'StepType' of a generated property to name the generated enum class.
+    https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/60
+    """
     root = {
-        "title": "Root title",
-        "description": "Root description",
-        "$comment": "note",
-        "@context": [{"v": "ex:v"}],
-        "$defs": {"generated": {}},
-        "$ref": "#/$defs/manual",
+        "title": "X",
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+            "step_type": {"title": "StepType", "type": "string"},
+            "hand": {"type": "string"},
+        },
+        "allOf": [{"$ref": GEN_POINTER}],
     }
     generated = {
-        "title": "Generated title",
-        "description": "Generated description",
-        "$comment": "generated note",
-        "@context": [{"v": "ex:v"}],
-        "$defs": {},
-        "$ref": "#/$defs/generated",
+        "type": "object",
+        "required": ["type"],
+        "allOf": [{"$ref": "/wiki/Category:Parent?action=raw"}],
+        "properties": {"step_type": {"title": "step_type", "type": "string"}},
     }
+    before = json.loads(json.dumps(root))
 
-    assert strip_root_members_superseded_by_generated(root, generated) is False
-    assert root["title"] == "Root title"
-    assert root["@context"] == [{"v": "ex:v"}]
-    assert root["$ref"] == "#/$defs/manual"
+    assert strip_root_identity_members(root, generated) is False
+    assert root == before
 
 
 def test_strip_removes_root_allof_refs_the_generated_section_repeats():
-    """The generated section repeats the parent refs in its own allOf.
-
-    Root listed them twice: directly and again through the generated section.
-    """
+    """allOf is a conjunction, so a root copy of a generated parent ref adds
+    nothing, but it keeps the parent after it was removed from subclass_of."""
     parent = {"$ref": "/wiki/Category:Parent?action=raw"}
-    root = {"allOf": [parent, {"$ref": GEN_POINTER}]}
-    generated = {"allOf": [parent]}
+    mixin = {"$ref": "/wiki/Category:Mixin?action=raw"}
+    root = {"allOf": [parent, mixin, {"$ref": GEN_POINTER}]}
 
-    assert strip_root_members_superseded_by_generated(root, generated) is True
-    assert root["allOf"] == [{"$ref": GEN_POINTER}]
+    assert strip_root_identity_members(root, {"allOf": [parent]}) is True
+    assert root["allOf"] == [mixin, {"$ref": GEN_POINTER}]
 
 
-def test_strip_reports_nothing_removed_for_a_clean_schema():
-    root = {"properties": {"manual": {"type": "string"}}}
-    generated = {"properties": {"gen": {"type": "number"}}}
+def test_strip_keeps_the_identity_the_generated_section_does_not_define():
+    root = {"uuid": "own", "properties": {"type": {"default": ["Category:X"]}}}
 
-    assert strip_root_members_superseded_by_generated(root, generated) is False
-    assert root["properties"]["manual"] == {"type": "string"}
+    assert strip_root_identity_members(root, {"properties": {"p": {}}}) is False
+    assert root["uuid"] == "own"
+    assert root["properties"]["type"]["default"] == ["Category:X"]
 
 
 # ---------------------------------------------------------------------------
@@ -386,3 +398,28 @@ def test_root_level_second_save_with_a_changed_template_unions(store):
     second = store(category(), second_template, first)
 
     assert second["required"] == ["gen", "other"]
+
+
+def test_definitions_section_save_keeps_a_root_override(store):
+    """A save in definitions section mode keeps a partial root override.
+
+    The removed general strip deleted it, so the override had no effect after
+    the next save. See issue 60.
+    """
+    stored = {
+        "title": "hand",
+        "allOf": [{"$ref": GEN_POINTER}],
+        "properties": {"step_type": {"title": "StepType"}},
+        "$defs": {"generated": {"properties": {"step_type": {"title": "step_type"}}}},
+    }
+    template = (
+        '{"title": "{{name}}",'
+        ' "properties": {"step_type": {"title": "step_type", "type": "string"}}}'
+    )
+
+    schema = store(characteristic(), template, stored)
+
+    assert schema["properties"]["step_type"] == {"title": "StepType"}
+    assert schema["$defs"]["generated"]["properties"]["step_type"]["title"] == (
+        "step_type"
+    )

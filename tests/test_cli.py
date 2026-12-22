@@ -586,8 +586,10 @@ def test_label_the_locale_encoding_cannot_represent_is_written_not_raised(
 
 
 # -- CLI-only path-taking file commands (osw.cli.ops) ---------------------------
-# These are the only operations in the codebase allowed to name a path; they
-# are exercised here rather than in tests/test_service_ops_files.py.
+# These operations take a filesystem path, which no mcp-surface operation may
+# do (mcp-surface disk access is limited to the configured files_dir, by bare
+# file name); they are exercised here rather than in
+# tests/test_service_ops_files.py.
 def test_download_file_writes_to_tmp_path(
     runner, configured_env, monkeypatch, tmp_path
 ):

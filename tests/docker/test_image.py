@@ -66,7 +66,7 @@ def test_first_start_creates_layout(image, tmp_path):
         "model/.seed-version",
     ):
         assert (tmp_path / name).is_file(), name
-    for name in ("downloads", "work", "state"):
+    for name in ("downloads", "files", "work", "state"):
         assert (tmp_path / name).is_dir(), name
     key = run(["cat", "/opt/osw/seed-key"]).stdout.strip()
     assert key

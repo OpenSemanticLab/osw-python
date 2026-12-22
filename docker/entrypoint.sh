@@ -12,7 +12,7 @@ fail() {
 }
 
 [ -w "$DATA" ] || fail
-mkdir -p "$DATA/model" "$DATA/downloads" "$DATA/work" "$DATA/state" || fail
+mkdir -p "$DATA/model" "$DATA/downloads" "$DATA/files" "$DATA/work" "$DATA/state" || fail
 
 key=$(cat "$SEED_KEY_FILE")
 current=""

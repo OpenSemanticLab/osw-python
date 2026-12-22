@@ -811,3 +811,101 @@ def test_table_row_6_overwrite_meta_true_replaces_name_and_label_keeps_uuid():
     assert entity.name == "new_name"
     assert [label.text for label in entity.label] == ["New label"]
     assert str(entity.uuid) == STORED_UUID
+
+
+# -- the suffix must match the existing page ------------------------------------
+
+
+def _put_suffix(fake, stream_name, *, overwrite=TRUE, overwrite_meta=None):
+    wf = _controller(fake, title="old_name.txt")
+    kwargs = {"overwrite": overwrite, **SAME}
+    if overwrite_meta is not None:
+        kwargs["overwrite_meta"] = overwrite_meta
+    wf.put(_stream(stream_name), **kwargs)
+
+
+def _suffix_refused(fake, overwrite_meta):
+    with pytest.raises(errors.ValidationError) as exc_info:
+        _put_suffix(fake, "photo.png", overwrite_meta=overwrite_meta)
+    assert _calls(fake) == (0, 0)
+    message = str(exc_info.value)
+    assert "'.png'" in message and "'.txt'" in message
+    assert "must match" in message
+    return message
+
+
+def test_suffix_new_page_with_another_suffix_is_stored():
+    fake = _fake_osw_with_stored(None, page_exists=False)
+
+    _put_suffix(fake, "photo.png", overwrite=FALSE)
+
+    assert _calls(fake) == (1, 1)
+
+
+def test_suffix_same_suffix_with_overwrite_meta_true_is_stored():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    _put_suffix(fake, "new_name.txt", overwrite_meta=True)
+
+    assert _calls(fake) == (1, 1)
+
+
+def test_suffix_differs_with_overwrite_meta_true_is_refused():
+    _suffix_refused(_fake_osw_with_stored(_stored_jsondata()), True)
+
+
+def test_suffix_differs_with_overwrite_meta_false_is_refused():
+    _suffix_refused(_fake_osw_with_stored(_stored_jsondata()), False)
+
+
+def test_suffix_differs_with_overwrite_meta_unset_is_refused():
+    _suffix_refused(_fake_osw_with_stored(_stored_jsondata()), None)
+
+
+def test_suffix_comparison_ignores_case():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    _put_suffix(fake, "NEW_NAME.TXT", overwrite_meta=True)
+
+    assert _calls(fake) == (1, 1)
+
+
+def test_cli_and_mcp_refuse_a_suffix_mismatch_the_same_way(
+    monkeypatch, cli_env, tmp_path
+):
+    src = tmp_path / "src" / "photo.png"
+    src.parent.mkdir()
+    src.write_bytes(b"data")
+
+    fake = _cli_fake(monkeypatch, _stored_jsondata())
+    cli = CliRunner(mix_stderr=False).invoke(
+        app,
+        [
+            "file",
+            "upload",
+            str(src),
+            "--target-title",
+            "File:old_name.txt",
+            "--overwrite",
+            "--overwrite-meta",
+        ],
+    )
+    cli_message = " ".join(cli.stderr.split())
+    assert _calls(fake) == (0, 0)
+
+    fake = _cli_fake(monkeypatch, _stored_jsondata())
+    content = base64.b64encode(b"data").decode("ascii")
+    mcp = bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        "File:old_name.txt",
+        content,
+        name="photo.png",
+        overwrite=True,
+        overwrite_meta=True,
+    )
+
+    assert cli.exit_code == 3, cli.stderr
+    assert mcp["type"] == "ValidationError"
+    assert mcp["error"] in cli_message
+    assert "must match" in mcp["error"]
+    assert _calls(fake) == (0, 0)
+    assert str(tmp_path) not in str(mcp)

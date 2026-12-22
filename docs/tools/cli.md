@@ -112,6 +112,11 @@ byte is sent, and a refusal leaves the file and the entity unchanged.
   file is stored and the name and label are replaced. The uuid stays the stored
   one.
 
+On an existing page, a file suffix that differs from the suffix of the page
+title, for example a `.png` file for the page `File:OSWabc.bmp`, is refused
+whatever `--overwrite-meta` says. The comparison ignores case, so `.BMP` matches
+`.bmp`. A new page is not checked.
+
 The label of a new upload defaults to the file name, for example `photo.png`.
 
 `--label VALUE` sets the label instead. It works on `osw file upload` and

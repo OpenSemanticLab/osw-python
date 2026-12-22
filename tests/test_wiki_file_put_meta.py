@@ -220,7 +220,14 @@ def test_a_label_only_conflict_is_refused():
 
 @pytest.mark.parametrize(
     ("overwrite", "overwrite_meta"),
-    [(TRUE, None), (TRUE, True), (TRUE, False), (FALSE, None), (FALSE, False)],
+    [
+        (TRUE, None),
+        (TRUE, True),
+        (TRUE, False),
+        (FALSE, None),
+        (FALSE, True),
+        (FALSE, False),
+    ],
 )
 def test_a_new_page_is_created_with_the_uuid_of_an_osw_id_title(
     overwrite, overwrite_meta
@@ -356,7 +363,7 @@ def test_cli_and_mcp_refuse_a_metadata_conflict_the_same_way(
     assert str(tmp_path) not in str(mcp)
 
 
-def test_cli_and_mcp_keep_the_uuid_on_a_default_reupload(
+def test_cli_and_mcp_keep_the_uuid_when_replacing_metadata(
     monkeypatch, cli_env, tmp_path
 ):
     src = tmp_path / "src" / "new_name.txt"

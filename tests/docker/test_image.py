@@ -6,7 +6,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import tomllib
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSW_TEST_DOCKER") != "1",
@@ -182,6 +181,10 @@ def test_mcp_initialize(image):
 
 
 def test_dependencies_match_lock(image):
+    # tomllib is in the standard library from Python 3.11 on. A module-level
+    # import breaks test collection on Python 3.10.
+    import tomllib
+
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked = {
         p["name"]: p["version"]

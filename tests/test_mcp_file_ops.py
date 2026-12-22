@@ -298,6 +298,23 @@ def test_download_writes_the_file(wf_factory, files_path):
     assert str(files_path) not in json.dumps(result)
 
 
+def test_download_builds_the_controller_from_the_page_jsondata(wf_factory, files_path):
+    # As the CLI download and the read paths do: the stored name and meta of
+    # the page reach the controller, the title still wins.
+    ctx = _ctx(files_path)
+    page = ctx.osw.site.get_page.return_value.pages[0]
+    page.get_slot_content.return_value = {"name": "Stored", "title": "ignored"}
+    wf_factory.stream = _stream(b"x")
+
+    files_dir.download_file_to_dir(ctx, "File:OSWabc.txt")
+
+    kwargs = files.WikiFileController.call_args.kwargs
+    assert kwargs["name"] == "Stored"
+    assert kwargs["title"] == "OSWabc.txt"
+    assert kwargs["namespace"] == "File"
+    page.get_slot_content.assert_called_with("jsondata")
+
+
 def test_download_uses_the_given_file_name(wf_factory, files_path):
     wf_factory.stream = _stream(b"x")
 

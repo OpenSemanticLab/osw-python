@@ -23,6 +23,7 @@ from osw.service.context import Context
 from osw.service.filetransfer import download_to_file, upload_from_file
 from osw.service.ledger import LedgerRecord
 from osw.service.names import resolve_bare_name
+from osw.service.ops.files import _file_controller
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
@@ -128,9 +129,8 @@ def download_file_to_dir(
             f"'{dest.name}' already exists in the files directory. Pass "
             "overwrite=true to replace it."
         )
-    wf = WikiFileController(
-        osw=ctx.osw, title=title_from_full_title(title), namespace="File"
-    )
+    # Built from the page jsondata, as the other download and read paths do.
+    wf = _file_controller(ctx, title, page)
     # Written to a temporary file first, so a failed transfer never truncates
     # an existing file that overwrite=true was meant to replace.
     # mkstemp gives every call its own file, so concurrent downloads of the

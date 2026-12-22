@@ -273,12 +273,17 @@ class WikiFileController(model.WikiFile, RemoteFileController):
 
     def put(self, file: IO, **kwargs: Dict[str, Any]):
         self._ensure_session()
+        # The page's own file name, read before _init() can touch it. For an
+        # existing page this is the name MediaWiki stores the file under.
+        page_title = self.title
+        upload_suffix = None
         # extract file meta information
         if hasattr(file, "name") and file.name is not None:
             name = os.path.basename(file.name)
             suffix = ""
             if "." in name:
                 suffix = "." + name.split(".")[-1]
+            upload_suffix = suffix
             self._init(name, suffix)
             # put_from() has already replaced the default with the source label,
             # so a label that still equals the default was never chosen.
@@ -320,6 +325,16 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 "default). Nothing was uploaded. Set overwrite=true to replace "
                 "the file."
             )
+        if page_existed and page_title and upload_suffix is not None:
+            page_suffix = "." + page_title.split(".")[-1] if "." in page_title else ""
+            if page_suffix.lower() != upload_suffix.lower():
+                raise errors.ValidationError(
+                    f"The suffix of the file to upload ('{upload_suffix}') "
+                    f"differs from the suffix of the existing page '{full_title}' "
+                    f"('{page_suffix}'). The suffix must match; the comparison "
+                    "ignores case. Nothing was uploaded. Upload a file with the "
+                    "same suffix, or use another page title."
+                )
         # Only an explicit overwrite_meta=true replaces name and label. Unset
         # and false keep them; an existing page only gets this far with
         # overwrite=true.

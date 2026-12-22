@@ -252,6 +252,10 @@ host path.
     different label; see Labels below.
   - The page exists, `overwrite=true` and `overwrite_meta=true`: the file is
     stored and the name and label are replaced. The uuid stays the stored one.
+  - On an existing page, a file suffix that differs from the suffix of the page
+    title, for example a `.png` file for the page `File:OSWabc.bmp`, is refused
+    whatever `overwrite_meta` says. The comparison ignores case, so `.BMP`
+    matches `.bmp`. A new page is not checked.
   - **Labels:** `upload_file_content`, `upload_file_from_dir` and
     `write_file_text` take `labels`, a list of objects with `text` and `lang`.
     `lang` defaults to `en` and the list can hold one entry per language. The

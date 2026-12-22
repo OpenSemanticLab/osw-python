@@ -22,6 +22,10 @@ from osw.service.registry import REGISTRY, bind
 def _fake_osw(page_exists=False):
     fake = MagicMock()
     fake.mw_site.pages.__getitem__.return_value.exists = page_exists
+    page = MagicMock()
+    page.exists = page_exists
+    page.get_slot_content.return_value = None
+    fake.site.get_page.return_value.pages = [page]
     fake.mw_site.upload.return_value = {"result": "Success"}
     return fake
 
@@ -151,23 +155,22 @@ def test_overwrite_false_with_overwrite_meta_false_on_an_existing_page_is_refuse
     assert "overwrite=true" in message
 
 
-@pytest.mark.parametrize("exists", [True, False])
-def test_overwrite_false_with_overwrite_meta_true_is_a_contradiction(exists):
-    fake = _fake_osw_with_stored(_stored_jsondata(), page_exists=exists)
+@pytest.mark.parametrize("overwrite", [FALSE, None])
+def test_unset_or_false_overwrite_with_overwrite_meta_true_is_a_contradiction(
+    overwrite,
+):
+    fake = _fake_osw_with_stored(_stored_jsondata())
 
-    message = _refused(fake, overwrite=FALSE, overwrite_meta=True)
+    message = _refused(fake, overwrite=overwrite, overwrite_meta=True)
 
     assert "overwrite=false" in message
     assert "overwrite_meta=true" in message
 
 
-@pytest.mark.parametrize("overwrite_meta", [None, True])
-def test_overwrite_true_replaces_file_and_metadata_and_keeps_the_uuid(
-    overwrite_meta,
-):
+def test_overwrite_true_with_overwrite_meta_true_replaces_metadata_keeps_uuid():
     fake = _fake_osw_with_stored(_stored_jsondata(description=[{"text": "Kept"}]))
 
-    _put(fake, overwrite=TRUE, overwrite_meta=overwrite_meta)
+    _put(fake, overwrite=TRUE, overwrite_meta=True)
 
     fake.mw_site.upload.assert_called_once()
     entity = _stored(fake)
@@ -302,7 +305,7 @@ def _mcp_upload(fake, **kwargs):
     )
     content = base64.b64encode(b"data").decode("ascii")
     return bind(REGISTRY["upload_file_content"], ctx)(
-        "File:old_name.txt", content, name="new_name.txt", **kwargs
+        "File:old_name.txt", content, name="new_name.txt", overwrite=True, **kwargs
     )
 
 
@@ -322,6 +325,7 @@ def test_cli_and_mcp_refuse_a_metadata_conflict_the_same_way(
             str(src),
             "--target-title",
             "File:old_name.txt",
+            "--overwrite",
             "--name",
             "new_name.txt",
             "--no-overwrite-meta",
@@ -361,13 +365,22 @@ def test_cli_and_mcp_keep_the_uuid_on_a_default_reupload(
 
     fake = _cli_fake(monkeypatch, _stored_jsondata())
     cli = CliRunner(mix_stderr=False).invoke(
-        app, ["file", "upload", str(src), "--target-title", "File:old_name.txt"]
+        app,
+        [
+            "file",
+            "upload",
+            str(src),
+            "--target-title",
+            "File:old_name.txt",
+            "--overwrite",
+            "--overwrite-meta",
+        ],
     )
     assert cli.exit_code == 0, cli.stderr
     cli_entity = _stored(fake)
 
     fake = _cli_fake(monkeypatch, _stored_jsondata())
-    mcp = _mcp_upload(fake)
+    mcp = _mcp_upload(fake, overwrite_meta=True)
     assert mcp["title"] == "File:old_name.txt"
     assert str(tmp_path) not in str(mcp)
     mcp_entity = _stored(fake)
@@ -399,7 +412,7 @@ def test_upload_from_dir_refusal_names_no_absolute_path(monkeypatch, tmp_path):
     )
 
     result = bind(REGISTRY["upload_file_from_dir"], ctx)(
-        "new_name.txt", title="File:old_name.txt", overwrite_meta=False
+        "new_name.txt", title="File:old_name.txt", overwrite=True, overwrite_meta=False
     )
 
     assert "overwrite_meta=true" in str(result)
@@ -421,7 +434,11 @@ def test_write_file_text_threads_overwrite_meta(monkeypatch):
     )
 
     result = bind(REGISTRY["write_file_text"], ctx)(
-        "File:old_name.txt", "text", name="new_name.txt", overwrite_meta=False
+        "File:old_name.txt",
+        "text",
+        name="new_name.txt",
+        overwrite=True,
+        overwrite_meta=False,
     )
 
     assert "overwrite_meta=true" in str(result)
@@ -439,7 +456,7 @@ def test_keep_meta_fills_in_values_the_stored_page_lacks():
     fake = _fake_osw_with_stored({"uuid": STORED_UUID, "type": ["Category:X"]})
     wf = _controller(fake, title="old_name.txt")
 
-    wf.put(_stream("new_name.txt"), overwrite_meta=False, **NEW)
+    wf.put(_stream("new_name.txt"), overwrite=TRUE, overwrite_meta=False, **NEW)
 
     entity = _stored(fake)
     assert str(entity.uuid) == STORED_UUID
@@ -452,7 +469,7 @@ def test_keep_meta_without_conflict_still_keeps_stored_values():
     fake = _fake_osw_with_stored(_stored_jsondata())
     wf = _controller(fake, title="old_name.txt")
 
-    wf.put(_stream("new_name.txt"), overwrite_meta=False, **SAME)
+    wf.put(_stream("new_name.txt"), overwrite=TRUE, overwrite_meta=False, **SAME)
 
     entity = _stored(fake)
     assert entity.name == "old_name"
@@ -473,7 +490,15 @@ def _cli_upload(tmp_path, *args):
     src.write_bytes(b"data")
     return CliRunner(mix_stderr=False).invoke(
         app,
-        ["file", "upload", str(src), "--target-title", "File:old_name.txt", *args],
+        [
+            "file",
+            "upload",
+            str(src),
+            "--target-title",
+            "File:old_name.txt",
+            "--overwrite",
+            *args,
+        ],
     )
 
 
@@ -621,6 +646,7 @@ def test_label_option_is_a_conflict_under_overwrite_meta_false(
         "File:old_name.txt",
         content,
         name="new_name.txt",
+        overwrite=True,
         overwrite_meta=False,
         labels=[{"text": "Foto", "lang": "de"}],
     )
@@ -651,7 +677,7 @@ def test_label_option_replaces_the_label_under_overwrite_meta_true(
 ):
     fake = _cli_fake(monkeypatch, _stored_jsondata())
 
-    result = _cli_upload(tmp_path, "--label", "de=Foto")
+    result = _cli_upload(tmp_path, "--overwrite-meta", "--label", "de=Foto")
 
     assert result.exit_code == 0, result.stderr
     assert _label_texts(_stored(fake)) == [("de", "Foto")]
@@ -670,7 +696,7 @@ def test_labels_is_not_a_path_like_parameter():
 def _put_without_label(jsondata):
     fake = _fake_osw_with_stored(jsondata)
     wf = _controller(fake, title="old_name.txt")
-    wf.put(_stream("new.txt"), overwrite_meta=False, name="old_name")
+    wf.put(_stream("new.txt"), overwrite=TRUE, name="old_name")
     fake.mw_site.upload.assert_called_once()
     return _stored(fake)
 
@@ -707,3 +733,74 @@ def test_a_given_label_that_differs_is_still_refused_before_upload():
     )
 
     assert "label: stored 'Old label', new 'new.txt'" in message
+
+
+# -- the approved table, one test per row ---------------------------------------
+
+
+def _calls(fake):
+    return fake.mw_site.upload.call_count, fake.store_entity.call_count
+
+
+def test_table_row_1_new_page_stores_file_and_entity():
+    fake = _fake_osw_with_stored(None, page_exists=False)
+
+    _put(fake, overwrite=None, overwrite_meta=True, title=NEW_UUID_TITLE)
+
+    assert _calls(fake) == (1, 1)
+    assert _stored(fake).name == "new_name"
+
+
+def test_table_row_2_existing_page_with_unset_overwrite_is_refused():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    message = _refused(fake, overwrite=None)
+
+    assert _calls(fake) == (0, 0)
+    assert "overwrite=true" in message
+
+
+def test_table_row_3_unset_overwrite_with_overwrite_meta_true_is_refused():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    message = _refused(fake, overwrite=None, overwrite_meta=True)
+
+    assert _calls(fake) == (0, 0)
+    assert "overwrite=true" in message and "overwrite_meta=true" in message
+
+
+@pytest.mark.parametrize("overwrite_meta", [None, False])
+def test_table_row_4_overwrite_true_without_conflict_keeps_name_and_label(
+    overwrite_meta,
+):
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    _put(fake, overwrite=TRUE, overwrite_meta=overwrite_meta, meta=SAME)
+
+    assert _calls(fake) == (1, 1)
+    entity = _stored(fake)
+    assert entity.name == "old_name"
+    assert [label.text for label in entity.label] == ["Old label"]
+    assert str(entity.uuid) == STORED_UUID
+
+
+@pytest.mark.parametrize("overwrite_meta", [None, False])
+def test_table_row_5_overwrite_true_with_a_conflict_is_refused(overwrite_meta):
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    message = _refused(fake, overwrite=TRUE, overwrite_meta=overwrite_meta)
+
+    assert _calls(fake) == (0, 0)
+    assert "overwrite_meta=true" in message
+
+
+def test_table_row_6_overwrite_meta_true_replaces_name_and_label_keeps_uuid():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+
+    _put(fake, overwrite=TRUE, overwrite_meta=True)
+
+    assert _calls(fake) == (1, 1)
+    entity = _stored(fake)
+    assert entity.name == "new_name"
+    assert [label.text for label in entity.label] == ["New label"]
+    assert str(entity.uuid) == STORED_UUID

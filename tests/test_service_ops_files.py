@@ -190,7 +190,7 @@ def test_write_file_text_success(wf_factory):
     (stream_arg,), put_kwargs = wf.put.call_args
     assert stream_arg.read() == b"hello"
     assert stream_arg.name == "OSWabc.txt"
-    assert put_kwargs == {"overwrite": OverwriteOptions.true}
+    assert put_kwargs == {"overwrite": OverwriteOptions.false}
 
     assert result == {"title": "File:OSWabc.txt", "url": wf.url}
 

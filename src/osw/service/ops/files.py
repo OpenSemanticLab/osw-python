@@ -170,7 +170,7 @@ def write_file_text(
     title: str,
     content: str,
     name: Optional[str] = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
     overwrite_meta: Optional[bool] = None,
     labels: LabelsParam = None,
 ) -> dict:
@@ -178,10 +178,10 @@ def write_file_text(
 
     ``title`` is a full ``File:`` page title. ``name`` sets the uploaded
     file's base name (defaults to the bare filename portion of ``title``).
-    On an existing page, overwrite=false refuses the write. overwrite_meta
-    decides whether the name and label are replaced (default: follows
-    overwrite); with overwrite_meta=false the write is refused when the name
-    or label would change. labels is a list of objects with text and lang
+    On an existing page the write is refused unless overwrite=true (default
+    false). overwrite_meta is false by default: with overwrite=true the stored
+    name and label are kept and the write is refused when the name would change
+    or a given label differs; overwrite_meta=true replaces them. labels is a list of objects with text and lang
     (default en); it replaces the default label (the file name). Records the
     page in the provenance ledger.
     """
@@ -213,7 +213,7 @@ def upload_file_content(
     title: str,
     content_base64: str,
     name: Optional[str] = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
     overwrite_meta: Optional[bool] = None,
     labels: LabelsParam = None,
 ) -> dict:
@@ -225,10 +225,10 @@ def upload_file_content(
     OSW_FILES_DIR). ``title`` is a full ``File:`` page title. ``name`` sets
     the uploaded file's base name (defaults to the bare filename portion of
     ``title``). The base64 text must not contain line breaks. The decoded size is limited by OSW_MAX_FILE_BYTES. On an
-    existing page, overwrite=false refuses the upload. overwrite_meta decides
-    whether the name and label are replaced (default: follows overwrite); with
-    overwrite_meta=false the upload is refused when the name or label would
-    change. labels is a list of objects with text and lang (default en); it
+    existing page the upload is refused unless overwrite=true (default false).
+    overwrite_meta is false by default: with overwrite=true the stored name and
+    label are kept and the upload is refused when the name would change or a
+    given label differs; overwrite_meta=true replaces them. labels is a list of objects with text and lang (default en); it
     replaces the default label (the file name). Records the page in the
     provenance ledger.
     """

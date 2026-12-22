@@ -649,7 +649,7 @@ def test_upload_file_reads_from_tmp_path(runner, configured_env, monkeypatch, tm
     wf.put.assert_called_once()
     assert captured["name"] == "photo.png"
     assert captured["content"] == b"binarydata"
-    assert captured["kwargs"] == {"overwrite": OverwriteOptions.true}
+    assert captured["kwargs"] == {"overwrite": OverwriteOptions.false}
 
 
 def test_upload_file_honors_name_and_no_overwrite(

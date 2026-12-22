@@ -96,7 +96,7 @@ def upload_file(
     source_path: str,
     target_title: Optional[str] = None,
     name: Optional[str] = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
     overwrite_meta: Optional[bool] = None,
     labels: LabelsParam = None,
 ) -> dict:
@@ -104,12 +104,13 @@ def upload_file(
 
     ``source_path`` is a path on the local disk. ``target_title`` is an
     optional full ``File:`` page title (otherwise auto-generated). On an
-    existing page, ``overwrite=false`` refuses the upload. ``overwrite_meta``
-    decides whether the name and label are replaced (default: follows
-    ``overwrite``); with ``overwrite_meta=false`` the upload is refused when
-    the name or label would change. ``labels`` replaces the default label (the
-    file name). The page keeps its uuid. Records the
-    created page in the provenance ledger.
+    existing page, the upload is refused unless ``overwrite`` is true (default
+    false). ``overwrite_meta`` (default false) decides whether the name and
+    label are replaced: with ``overwrite=true`` and ``overwrite_meta`` false the
+    stored name and label are kept and the upload is refused when the name
+    would change or a given label differs. ``labels`` replaces the default
+    label (the file name). The page keeps its uuid. Records the created page in
+    the provenance ledger.
     """
     label_models = build_labels(labels)
     src = Path(source_path)

@@ -190,7 +190,7 @@ def test_upload_file_content_uploads_the_decoded_bytes(wf_factory):
     (stream_arg,), put_kwargs = wf.put.call_args
     assert stream_arg.read() == payload
     assert stream_arg.name == "OSWabc.bin"
-    assert put_kwargs == {"overwrite": OverwriteOptions.true}
+    assert put_kwargs == {"overwrite": OverwriteOptions.false}
     assert result == {"title": "File:OSWabc.bin", "url": wf.url}
 
 
@@ -461,7 +461,7 @@ def test_upload_from_dir_uploads_the_file(wf_factory, files_path):
     assert captured == {
         "name": "photo.png",
         "content": b"binarydata",
-        "kwargs": {"overwrite": OverwriteOptions.true},
+        "kwargs": {"overwrite": OverwriteOptions.false},
     }
     assert result["title"] == "File:OSWx.png"
     assert result["file_name"] == "photo.png"

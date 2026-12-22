@@ -1,13 +1,18 @@
 """CLI-only operations that name a filesystem path.
 
-This is the only module in the codebase allowed to do so: every operation
-here declares ``surfaces=frozenset({"cli"})``, so none of it is ever visible
-to ``iter_operations(surface="mcp")`` and the registry's path-name validator
-never even runs against it (that validator only inspects the ``mcp``
-surface). A path argument is meaningful here because the CLI runs under the
-invoking user's own shell permissions; it would be meaningless -- or a
-filesystem escape hatch -- on an MCP client that may not share a host with
-the server.
+Every operation here declares ``surfaces=frozenset({"cli"})``, so none of it
+is ever visible to ``iter_operations(surface="mcp")`` and the registry's
+path-name validator never even runs against it (that validator only inspects
+the ``mcp`` surface). A path argument is meaningful here because the CLI runs
+under the invoking user's own shell permissions; it would be meaningless, or a
+filesystem escape hatch, on an MCP client that may not share a host with the
+server.
+
+The rule for the whole codebase: no operation parameter on the mcp surface may
+name a path, and mcp-surface operations may touch disk only inside the
+operator-configured ``files_dir``, addressed by a bare file name (see
+:mod:`osw.service.ops.files_dir`). The disk helpers both sides use live in
+:mod:`osw.service.filetransfer`.
 
 Imported by ``osw.cli.main`` (and nowhere else) before the command-tree loop,
 so these commands are registered without ``osw.mcp`` ever importing this
@@ -22,9 +27,9 @@ from pathlib import Path
 from typing import Optional
 
 from osw.controller.file.wiki import WikiFileController
-from osw.core import OverwriteOptions
 from osw.service import config, errors
 from osw.service.context import Context
+from osw.service.filetransfer import download_to_file, upload_from_file
 from osw.service.ledger import LedgerRecord
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
@@ -33,28 +38,21 @@ from osw.wtsite import WtSite
 _logger = logging.getLogger(__name__)
 
 
-class _RenamedFile:
-    """Proxy over a file object that allows overriding its ``.name``.
+def _file_controller(
+    ctx: Context, title: Optional[str] = None, page=None
+) -> WikiFileController:
+    """Build a ``WikiFileController``, optionally bound to a full title.
 
-    ``WikiFileController.put()`` derives the upload's suffix/label from
-    ``file.name``, but a real ``open()``-returned file object's ``.name`` (its
-    open-time path) is not a writable attribute. This proxy delegates
-    everything else to the wrapped file object.
+    ``page`` is the ``WtPage`` already read for ``title``. Its jsondata gives
+    the controller the file's name and meta without another request.
     """
-
-    def __init__(self, fh, name: str) -> None:
-        self._fh = fh
-        self.name = name
-
-    def __getattr__(self, item):
-        return getattr(self._fh, item)
-
-
-def _file_controller(ctx: Context, title: Optional[str] = None) -> WikiFileController:
-    """Build a ``WikiFileController``, optionally bound to a full title."""
     if title:
+        jsondata = page.get_slot_content("jsondata") if page is not None else None
+        if not isinstance(jsondata, dict):
+            jsondata = {}
         return WikiFileController(
-            osw=ctx.osw, title=title_from_full_title(title), namespace="File"
+            osw=ctx.osw,
+            **{**jsondata, "title": title_from_full_title(title), "namespace": "File"},
         )
     return WikiFileController(osw=ctx.osw)
 
@@ -81,7 +79,7 @@ def download_file(
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
 
-    wf = _file_controller(ctx, title)
+    wf = _file_controller(ctx, title, page)
     dest_dir = Path(target_dir) if target_dir else Path.cwd()
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / wf.title
@@ -89,12 +87,7 @@ def download_file(
         raise FileExistsError(
             f"'{dest_path}' already exists. Pass --overwrite to replace it."
         )
-    stream = wf.get()
-    try:
-        with open(dest_path, "wb") as fh:
-            shutil.copyfileobj(stream, fh)
-    finally:
-        stream.close()
+    download_to_file(wf, dest_path)
     return {"title": title, "path": str(dest_path)}
 
 
@@ -125,10 +118,7 @@ def upload_file(
         raise errors.NotFound(f"Local file '{source_path}' does not exist.")
 
     wf = _file_controller(ctx, target_title)
-    overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
-    with open(src, "rb") as fh:
-        stream = _RenamedFile(fh, name or src.name)
-        wf.put(stream, overwrite=overwrite_opt)
+    upload_from_file(wf, src, name, overwrite)
 
     return {
         "title": f"{wf.namespace}:{wf.title}",
@@ -271,7 +261,7 @@ def status_instances(ctx: Context) -> dict:
                 # Not ctx.osw: that one is cached and bound to the active
                 # instance. These connections are ours alone, so we close each
                 # one instead of leaving it open for the rest of the command.
-                connection = ctx.osw_for(config.derive_domain(iri))
+                connection = ctx.osw_for(config.derive_connect_domain(iri))
                 entry["connected"] = True
                 _close_quietly(connection, iri)
         except Exception as exc:

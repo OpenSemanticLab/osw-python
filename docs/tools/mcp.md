@@ -5,7 +5,7 @@ live OpenSemanticLab instance to MCP clients such as Claude Code. It wraps
 `OswExpress` and provides tools to search (semantic / SPARQL / page titles /
 page content),
 introspect category schemas, read entities and every page slot, create/update
-and delete entities, and read and write file pages as text. The transport is
+and delete entities, and read and write file pages, as text or as binary content. The transport is
 stdio; SSE and HTTP are not supported.
 
 A registered server runs the `osw-mcp` console script, and there are two ways to
@@ -13,10 +13,11 @@ reach it: let `uvx` fetch it for each server, or install `osw[mcp]` once and
 register the command directly. See
 [Which command to register for the MCP server](#which-command-to-register-for-the-mcp-server).
 
-**No filesystem access:** no MCP tool takes or returns a local path. File
-content moves inline as text (`get_file_info`, `read_file_text`,
-`write_file_text`), and everything path-based lives in the CLI instead
-(`osw file download`, `osw file upload`, `osw ledger path`).
+**No host paths:** no MCP tool takes or returns a local path. File content
+moves as MCP resources and tool parameters, and the server touches its own disk
+only inside a directory the operator configures with `OSW_FILES_DIR`, by bare
+file name. See [Files](#files). Everything that needs an arbitrary path lives in
+the CLI (`osw file download`, `osw file upload`, `osw ledger path`).
 
 **One server per instance:** each server process is pinned to exactly one OSL
 instance for its whole lifetime; there is no tool to switch at runtime.
@@ -178,6 +179,83 @@ instance:
 }
 ```
 
+## Files
+
+The server moves file content in four ways and also serves the generated model files. None of them accepts or returns a
+host path.
+
+- **Resource `osw-file://{title}`** returns the bytes of a wiki file. `title` is
+  a full `File:` page title, percent-encoded, for example `File:A/B.png` is read
+  as `osw-file://File%3AA%2FB.png`. A file larger than `OSW_MAX_FILE_BYTES` is
+  refused with an error that names the variable. A missing file is reported as an
+  invalid-params error.
+- **Resource `osw-ledger://current`** returns the provenance ledger of the pinned
+  instance as JSON (its domain and its entries). It does not include the path of
+  the ledger file.
+- **Resource `osw-model://entity`** returns the Python source of the generated
+  pydantic model module `osw.model.entity` of the server process, as
+  `text/x-python`. It is read from disk at call time, so it reflects a
+  regeneration by `create_or_update_entity`, `export_entity_jsonld` or
+  `fetch_schema`. When the server runs in Docker, this is the module inside the
+  container. A source longer than `OSW_MAX_CHARS` characters is refused with an
+  error that names the variable and the size; it is never truncated. The error
+  and the content do not include the path of the module file.
+- **Tool `list_model_files` and resource `osw-model://{file_name}`** give
+  access to the other files in the directory of the generated model: the JSON
+  schemas that were fetched for it (`<schema name>.json`) and `entity.py`.
+  `list_model_files` returns the name, the size in bytes and the resource uri of
+  each regular file, sorted by name. Subdirectories and compiled
+  files are not listed. The resource returns the text of one file as
+  `text/plain`; `file_name` is a bare name, percent-encoded. The content is the
+  copy held by the server process, so in Docker it is the copy inside the
+  container. A name with a path separator or another unsafe character is
+  refused, a missing file is reported as an invalid-params error, and a file
+  longer than `OSW_MAX_CHARS` characters is refused with an error that names the
+  variable; it is never truncated. Neither the results nor the errors include a
+  path. `osw-model://entity` stays available and returns the same source as
+  `osw-model://entity.py`.
+- **`upload_file_content`** uploads base64 content to a file page. Use it for
+  binary content the client already holds. For text, use `write_file_text`. The
+  decoded size is limited by `OSW_MAX_FILE_BYTES`.
+- **`download_file_to_dir` and `upload_file_from_dir`** move a file between the
+  wiki and one directory on the host that runs the server. They are registered
+  only when the operator sets `OSW_FILES_DIR`. The caller passes a bare file
+  name such as `report.pdf`; a name with a path separator, `..`, a drive prefix,
+  a Windows reserved device name or other unsafe characters is rejected on every
+  platform, and so is a name that resolves outside the directory (for example
+  through a symbolic link). Results contain the title, the file name and the
+  size, never a path. `download_file_to_dir` refuses to replace an existing file
+  unless `overwrite=true`, and it stays available in read-only mode because it
+  writes nothing to the wiki. `upload_file_from_dir` is a wiki write.
+
+```json
+"env": {
+  "OSW_DOMAIN": "wiki-dev.open-semantic-lab.org",
+  "OSW_FILES_DIR": "/abs/path/to/osw-files"
+}
+```
+
+> **Warning:** use a dedicated directory that holds only files you are willing
+> to transfer. A client can upload any file in `OSW_FILES_DIR` to the wiki, and
+> can overwrite files in it when it passes `overwrite=true`.
+
+**Docker:** the server sees only the container's filesystem. With the osw
+image, set `OSW_FILES_DIR=/data/files`. The image creates `files/` in the host
+folder mounted at `/data`, so no extra mount is needed (see
+[Docker](docker.md#host-folder)). With another image, mount a host folder and
+point `OSW_FILES_DIR` at the mount path inside the container. The folder must
+exist when the server starts, or the server refuses to start.
+
+**Size limit:** `OSW_MAX_FILE_BYTES` defaults to 10000000 bytes. This default has
+not been tested against the message size limits of MCP clients, so lower or raise
+it to match yours. The limit does not apply to the two `files_dir` tools, which
+stream in chunks and are meant for large files.
+
+**Roots:** the server does not use the MCP Roots feature. The 2026-07-28 version
+of the specification deprecates it and recommends passing files through tool
+parameters, resource URIs or server configuration instead, which is what the
+resources and `OSW_FILES_DIR` do.
+
 ## Notes and caveats
 
 - `status` reports the active instance and connection state, never the password.
@@ -190,17 +268,33 @@ instance:
 
 Why the MCP server is shaped the way it is, and how that differs from the CLI:
 
-- **No filesystem access on the MCP surface.** MCP does not imply a shared host:
-  a server can be containerised or remote, so a path argument is either
-  meaningless or a way to reach a filesystem nobody granted access to. A CLI
-  runs where the command was typed, under that user's own permissions, and an
-  agent calling it goes through whatever command permissions already apply.
+- **No host paths on the MCP surface.** MCP does not imply a shared host: a
+  server can be containerised or remote, so a path argument is either
+  meaningless or a way to reach a filesystem nobody granted access to. File
+  content therefore moves as resources and tool parameters. The only disk access
+  is the directory the operator configures with `OSW_FILES_DIR`, addressed by
+  bare file name, so the operator decides what the server can reach. A CLI runs
+  where the command was typed, under that user's own permissions, and an agent
+  calling it goes through whatever command permissions already apply.
 - **One instance per server process.** Which instance a tool call reaches has to
   be readable from the configuration rather than inferred, so the server never
   picks one for you, not even when the credential file holds exactly one iri.
 - **stdio only.** SSE is deprecated upstream, and HTTP would need a
   per-connection auth model this server does not have: it holds one set of wiki
   credentials, which every client would share.
+- **Compact tool results.** Every tool result goes into the calling model's
+  context. The server serializes a result as JSON without indentation and
+  leaves out what the model does not need: arguments of the call that the
+  result would repeat (e.g. `title` in `get_entity`), fields that repeat other
+  fields (e.g. `declared_unused` in `get_field_usage`, `titles` and `urls` in
+  `create_or_update_entity`, and `titles` in `search_ask` with printouts), and
+  default values (`truncated` when false, `count` when it equals the number of
+  returned items, `changed: true` in `set_slot`). `truncated: true`,
+  `exists: false`, `skipped`, error payloads and the `status` result always
+  stay. The server instructions and the tool descriptions state these rules.
+  The CLI returns the complete result, also with `--json`, so the op functions
+  keep every field and only the MCP layer (`src/osw/mcp/compact.py`) drops
+  them.
 - **`mcp` is an extra, not a base dependency.** The SDK pulls in a server stack
   (starlette, uvicorn, sse-starlette) that nothing in the Python API or the CLI
   needs, so only users who actually run the server pay for it.
@@ -244,13 +338,14 @@ uv tool install --reinstall --editable ".[mcp]"
   process locks the tool's `Scripts` directory. Stop the MCP clients first.
 
 One difference decides between `uvx` and the editable install.
-`create_or_update_entity` and
-`export_entity_jsonld` call `fetch_schema`, which regenerates
-`src/osw/model/entity.py` inside the installed package. `uvx` builds a
+`create_or_update_entity` always calls `fetch_schema`, which regenerates
+`src/osw/model/entity.py` inside the installed package. `export_entity_jsonld`
+calls it only when the generated model has no class for the entity's category
+yet. `uvx` builds a
 non-editable wheel, so the regenerated file is written into the uv cache. Under
 an editable install, as under `pip install -e` or `uv sync`, it is written into
 your working tree, where git tracks it. Note that `export_entity_jsonld` is
-declared read-only and still triggers this. The remaining read tools
+declared read-only and can still trigger this. The remaining read tools
 (`get_entity`, `get_slot`, `get_category_schema`, ...) read raw page slots and
 never trigger it. So choose `uvx` whenever a client may call either of those two
 operations, and the editable install otherwise.

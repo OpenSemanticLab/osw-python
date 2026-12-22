@@ -1,5 +1,9 @@
 """Guard tests: no filesystem path may ever reach the MCP surface.
 
+No operation parameter on the mcp surface may name a path. Mcp-surface
+operations may touch disk only inside the operator-configured files_dir,
+addressed by a bare file name.
+
 Offline: importing ``osw.cli.ops`` (to register the CLI-only, path-taking
 operations, so the negative check below cannot pass vacuously) and
 ``osw.service.ops`` touches the network nowhere.
@@ -41,6 +45,9 @@ def test_no_mcp_operation_names_a_path():
     # surface.
     mcp_names = {op.name for op in mcp_ops}
     assert not (_CLI_ONLY_PATH_OPS & mcp_names)
+    # Without settings the availability gate is not applied, so the files_dir
+    # operations are checked by the loop above too.
+    assert {"download_file_to_dir", "upload_file_from_dir"} <= mcp_names
 
     cli_ops_by_name = {op.name: op for op in iter_operations(surface="cli")}
     for name in _CLI_ONLY_PATH_OPS:

@@ -101,7 +101,10 @@ def _label_text(key: List[Tuple[Optional[str], Optional[str]]]) -> str:
 
 
 def _is_overwrite_false(overwrite: Any) -> bool:
-    return overwrite is False or overwrite == OverwriteOptions.false
+    """True when overwrite is false or unset: both forbid replacing a page."""
+    return (
+        overwrite is None or overwrite is False or overwrite == OverwriteOptions.false
+    )
 
 
 _sessions: Dict[Tuple[str, str], Tuple[Any, OSW]] = {}
@@ -302,23 +305,25 @@ class WikiFileController(model.WikiFile, RemoteFileController):
         overwrite_meta = kwargs.pop("overwrite_meta", None)
         overwrite_false = _is_overwrite_false(kwargs.get("overwrite"))
         full_title = f"{self.namespace}:{self.title}"
-        if overwrite_meta is True and overwrite_false:
-            raise errors.ValidationError(
-                "overwrite=false and overwrite_meta=true contradict each other: "
-                "overwrite=false forbids replacing an existing page, "
-                "overwrite_meta=true asks to replace its metadata. Set "
-                "overwrite=true, or drop overwrite_meta."
-            )
         page = self.osw.site.get_page(WtSite.GetPageParam(titles=[full_title])).pages[0]
         page_existed = bool(page.exists)
+        if page_existed and overwrite_false and overwrite_meta is True:
+            raise errors.ValidationError(
+                "overwrite_meta=true contradicts overwrite=false (the default "
+                "when overwrite is not given): replacing the metadata of an "
+                f"existing page needs the file to be replaced too. '{full_title}' "
+                "already exists. Set overwrite=true, or drop overwrite_meta."
+            )
         if page_existed and overwrite_false:
             raise errors.ValidationError(
-                f"'{full_title}' already exists and overwrite=false forbids "
-                "replacing it. Use overwrite=true to replace the file."
+                f"'{full_title}' already exists and overwrite is false (the "
+                "default). Nothing was uploaded. Set overwrite=true to replace "
+                "the file."
             )
-        # Unset follows overwrite, which is true whenever an existing page
-        # gets this far.
-        keep_meta = overwrite_meta is False
+        # Only an explicit overwrite_meta=true replaces name and label. Unset
+        # and false keep them; an existing page only gets this far with
+        # overwrite=true.
+        keep_meta = overwrite_meta is not True
         stored = page.get_slot_content("jsondata") if page_existed else None
         if isinstance(stored, dict) and stored.get("uuid") is not None:
             # The page keeps its identity; store_entity refuses another uuid.

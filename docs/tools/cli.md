@@ -89,23 +89,28 @@ Failures exit non-zero with a short message on stderr and no traceback.
 
 ### Uploading over an existing file page
 
-`osw file upload` takes `--overwrite/--no-overwrite` (default: overwrite) and
-`--overwrite-meta/--no-overwrite-meta` (default: follows `--overwrite`). The
-page keeps its uuid in every case. The checks run before any byte is sent.
+`osw file upload` and `osw file write` take `--overwrite/--no-overwrite` and
+`--overwrite-meta/--no-overwrite-meta`. Both default to false when you do not
+give them. The page keeps its uuid in every case. Every check runs before any
+byte is sent, and a refusal leaves the file and the entity unchanged.
 
-- `--no-overwrite` on an existing page is refused. Use `--overwrite` to replace
-  the file. Before this change, `--no-overwrite` still replaced the file bytes,
-  so it no longer does that.
-- `--no-overwrite` together with `--overwrite-meta` contradicts itself and is
-  refused. The error names both options.
-- `--overwrite` with `--overwrite-meta` unset: the file and the metadata (name
-  and label) are replaced.
-- `--overwrite --no-overwrite-meta`: the file is replaced and the stored name
-  and label are kept, unless the upload would set a different name or label. In
-  that case it is refused, and the error names the stored and the new values
-  and suggests `--overwrite-meta`.
-- A page that does not exist yet is created. Its uuid is read from the title
-  when the title is an OSW-ID, otherwise it is generated.
+- The page does not exist: the file is stored and a new entity is written,
+  whatever the two options are. The uuid is read from the title when the title
+  is an OSW-ID, otherwise it is generated.
+- The page exists and `--overwrite` is not given (or `--no-overwrite`): the
+  upload is refused. Use `--overwrite` to replace the file. Before this change,
+  `--no-overwrite` still replaced the file bytes, so it no longer does that.
+- The page exists, `--overwrite` is not given and `--overwrite-meta` is given:
+  the upload is refused as a contradiction. The error names both options.
+- The page exists, `--overwrite` is given, and `--overwrite-meta` is not given
+  or false: the file is stored and the stored name and label are kept, as long
+  as the name matches and no given label differs from the stored one.
+- The page exists, `--overwrite` is given, `--overwrite-meta` is not given or
+  false, and the name differs or a given label differs: the upload is refused.
+  The error names the stored and the new values and suggests `--overwrite-meta`.
+- The page exists and both `--overwrite` and `--overwrite-meta` are given: the
+  file is stored and the name and label are replaced. The uuid stays the stored
+  one.
 
 The label of a new upload defaults to the file name, for example `photo.png`.
 The same rules apply to `osw file write`.
@@ -118,10 +123,10 @@ the text and the language is `en`. For example `--label Foto` gives an English
 label, and `--label de=Foto --label en=Photo` gives two labels. The wiki label
 model supports `en` and `de`; another language, an empty text or the same
 language twice is refused with a `ValidationError`. A label given this way
-counts as the new label in the rules above: with `--no-overwrite-meta`, a label
+counts as the new label in the rules above: without `--overwrite-meta`, a label
 that differs from the stored one is refused before anything is uploaded.
 
-With `--no-overwrite-meta` and no label given, the stored label is kept and
+Without `--overwrite-meta` and with no label given, the stored label is kept and
 never causes a refusal. When the page has no label, or only the placeholder
 "Unnamed file", the file name is used as the label.
 

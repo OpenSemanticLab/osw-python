@@ -172,7 +172,7 @@ def upload_file_from_dir(
     file_name: str,
     title: Optional[str] = None,
     name: Optional[str] = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
     overwrite_meta: Optional[bool] = None,
     labels: LabelsParam = None,
 ) -> dict:
@@ -184,10 +184,11 @@ def upload_file_from_dir(
     ``file_name``). Use this for large files; for small binary content a
     client already holds, upload_file_content is simpler. Records the page in
     the provenance ledger. Returns the title, the file name, the size in
-    bytes and the url, never a path. On an existing page, overwrite=false
-    refuses the upload. overwrite_meta decides whether the name and label are
-    replaced (default: follows overwrite); with overwrite_meta=false the
-    upload is refused when the name or label would change. labels is a list
+    bytes and the url, never a path. On an existing page the upload
+    is refused unless overwrite=true (default false). overwrite_meta is false
+    by default: with overwrite=true the stored name and label are kept and the
+    upload is refused when the name would change or a given label differs;
+    overwrite_meta=true replaces them. labels is a list
     of objects with text and lang (default en); it replaces the default label
     (the file name).
     """

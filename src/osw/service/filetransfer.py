@@ -51,16 +51,16 @@ def upload_from_file(
     wf: WikiFileController,
     src: Path,
     name: Optional[str],
-    overwrite: bool,
+    overwrite: bool = False,
     overwrite_meta: Optional[bool] = None,
     labels: Optional[List[model.Label]] = None,
 ) -> None:
     """Upload the local file ``src`` through ``wf``.
 
     ``name`` sets the uploaded file's base name (default: ``src.name``).
-    ``overwrite_meta`` is passed on to ``WikiFileController.put()`` and left
-    out when unset, so it follows ``overwrite``. ``labels`` are validated label
-    models (see :func:`osw.service.labels.build_labels`).
+    ``overwrite`` and ``overwrite_meta`` default to false. ``overwrite_meta`` is
+    passed on to ``WikiFileController.put()`` and left out when unset.
+    ``labels`` are validated label models (see :func:`osw.service.labels.build_labels`).
     """
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     with open(src, "rb") as fh:

@@ -100,8 +100,8 @@ byte is sent, and a refusal leaves the file and the entity unchanged.
 - The page exists and `--overwrite` is not given (or `--no-overwrite`): the
   upload is refused. Use `--overwrite` to replace the file. Before this change,
   `--no-overwrite` still replaced the file bytes, so it no longer does that.
-- The page exists, `--overwrite` is not given and `--overwrite-meta` is given:
-  the upload is refused as a contradiction. The error names both options.
+- The page exists, `--overwrite` is not given (or `--no-overwrite`) and
+  `--overwrite-meta` is given: the upload is refused as a contradiction. The error names both options.
 - The page exists, `--overwrite` is given, and `--overwrite-meta` is not given
   or false: the file is stored and the stored name and label are kept, as long
   as the name matches and no given label differs from the stored one.
@@ -113,7 +113,6 @@ byte is sent, and a refusal leaves the file and the entity unchanged.
   one.
 
 The label of a new upload defaults to the file name, for example `photo.png`.
-The same rules apply to `osw file write`.
 
 `--label VALUE` sets the label instead. It works on `osw file upload` and
 `osw file write` and can be repeated, once per language. `VALUE` is `LANG=TEXT`

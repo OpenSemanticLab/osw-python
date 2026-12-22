@@ -53,5 +53,6 @@ extras are listed in the [Get Started guide](../get-started.md#optional-extras).
 | ---- | -------- |
 | [CLI](cli.md) | The `.env` quick start, the full command reference, and the global flags |
 | [MCP server](mcp.md) | The tool surface, the file transfer model (resources and an operator-configured directory), the one-server-per-instance rule, and how to register the server with a client such as Claude Code |
+| [Docker](docker.md) | Running the CLI and the MCP server in a container, with Compose or ToolHive, and the host folder for generated models and downloads |
 | [User Sync (script)](user-sync.md) | A Python script that creates or updates `User` items from the MediaWiki accounts of an instance, with the options, the data it writes and how it reconciles existing items |
 | [Configuration](configuration.md) | What both adapters share: where credentials and settings come from, and the full environment-variable reference |

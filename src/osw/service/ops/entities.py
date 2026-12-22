@@ -85,8 +85,10 @@ def export_entity_jsonld(
     """Export an entity as JSON-LD (and optionally RDF/Turtle).
 
     ``mode`` is one of expand | flatten | compact | frame. Note: this loads
-    the entity with schema auto-fetch, which regenerates the local generated
-    model module as a side effect.
+    the entity with schema auto-fetch. When the generated model has no class
+    for the entity's category yet, the category's schema is fetched and the
+    local generated model module is regenerated as a side effect. When the
+    class already exists, no files are written.
     """
     result = ctx.osw.load_entity(
         OSW.LoadEntityParam(titles=[title], autofetch_schema=True)

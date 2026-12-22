@@ -239,11 +239,12 @@ host path.
 > to transfer. A client can upload any file in `OSW_FILES_DIR` to the wiki, and
 > can overwrite files in it when it passes `overwrite=true`.
 
-**Docker:** the server sees only the container's filesystem. Mount a host folder
-into the container and point `OSW_FILES_DIR` at the mount path inside the
-container, for example `-v /home/me/osw-files:/files` with
-`OSW_FILES_DIR=/files`. The folder must exist when the server starts, or the
-server refuses to start.
+**Docker:** the server sees only the container's filesystem. With the osw
+image, set `OSW_FILES_DIR=/data/files`. The image creates `files/` in the host
+folder mounted at `/data`, so no extra mount is needed (see
+[Docker](docker.md#host-folder)). With another image, mount a host folder and
+point `OSW_FILES_DIR` at the mount path inside the container. The folder must
+exist when the server starts, or the server refuses to start.
 
 **Size limit:** `OSW_MAX_FILE_BYTES` defaults to 10000000 bytes. This default has
 not been tested against the message size limits of MCP clients, so lower or raise
@@ -337,13 +338,14 @@ uv tool install --reinstall --editable ".[mcp]"
   process locks the tool's `Scripts` directory. Stop the MCP clients first.
 
 One difference decides between `uvx` and the editable install.
-`create_or_update_entity` and
-`export_entity_jsonld` call `fetch_schema`, which regenerates
-`src/osw/model/entity.py` inside the installed package. `uvx` builds a
+`create_or_update_entity` always calls `fetch_schema`, which regenerates
+`src/osw/model/entity.py` inside the installed package. `export_entity_jsonld`
+calls it only when the generated model has no class for the entity's category
+yet. `uvx` builds a
 non-editable wheel, so the regenerated file is written into the uv cache. Under
 an editable install, as under `pip install -e` or `uv sync`, it is written into
 your working tree, where git tracks it. Note that `export_entity_jsonld` is
-declared read-only and still triggers this. The remaining read tools
+declared read-only and can still trigger this. The remaining read tools
 (`get_entity`, `get_slot`, `get_category_schema`, ...) read raw page slots and
 never trigger it. So choose `uvx` whenever a client may call either of those two
 operations, and the editable install otherwise.

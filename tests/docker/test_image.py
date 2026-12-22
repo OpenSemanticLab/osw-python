@@ -3,10 +3,10 @@
 import json
 import os
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
+import tomllib
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSW_TEST_DOCKER") != "1",
@@ -148,13 +148,11 @@ def test_env_defaults(image):
 
 
 def test_entrypoint_has_lf_endings(image):
-    r = run(
-        [
-            "sh",
-            "-c",
-            "grep -c $(printf '\r') /usr/local/bin/osw-entrypoint || true",
-        ]
-    )
+    r = run([
+        "sh",
+        "-c",
+        "grep -c $(printf '\r') /usr/local/bin/osw-entrypoint || true",
+    ])
     assert r.stdout.strip() == "0"
 
 

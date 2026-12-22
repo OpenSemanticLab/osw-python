@@ -27,7 +27,7 @@
 
 ## Review Focus
 
-1. Entrypoint with CRLF line endings after a Windows checkout: the container must still start. Pinned by the `` strip in the Dockerfile and the Task 1 test `test_entrypoint_has_lf_endings`. The `.gitattributes` rule only keeps the repository file in LF; the test does not depend on it.
+1. Entrypoint with CRLF line endings after a Windows checkout: the container must still start. Pinned by the `\r` strip in the Dockerfile and the Task 1 test `test_entrypoint_has_lf_endings`. The `.gitattributes` rule only keeps the repository file in LF; the test does not depend on it.
 2. A host folder that already has `model/` with generated `*.json` files but no `.seed-version`: seeding must add the seed files and keep the JSON files. Test `test_seed_keeps_generated_json` in Task 1.
 3. No volume mounted: the image must still run (`/data` exists in the image). Test `test_runs_without_volume` in Task 1.
 4. `/data` not writable for the container user: the entrypoint must exit non-zero with a message that names the UID. Test `test_unwritable_data_fails_clearly` in Task 1.

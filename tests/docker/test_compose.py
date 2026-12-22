@@ -67,5 +67,7 @@ def test_compose_env_file_optional(tmp_path):
     copy = project / COMPOSE_FILE
     shutil.copy(REPO_ROOT / COMPOSE_FILE, copy)
     assert not (project / ".env").exists()
-    r = compose(["config", "--format", "json"], tmp_path, cwd=project, compose_file=copy)
+    r = compose(
+        ["config", "--format", "json"], tmp_path, cwd=project, compose_file=copy
+    )
     assert r.returncode == 0, r.stderr

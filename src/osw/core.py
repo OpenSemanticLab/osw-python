@@ -349,66 +349,49 @@ def collect_category_template_titles(
     return templates
 
 
-def reset_generated_jsonld_context(
-    schema: Optional[dict], had_generated_section: bool
+def apply_generated_jsonld_context(
+    schema: dict, generated_contexts: List[Any], had_generated_section: bool
 ) -> None:
-    """Empties the generated first object block of the @context array.
+    """Replaces the generated part of the root @context, keeps the manual part.
 
-    Port of osl.util.resetGeneratedJsonLdContext in PageBot.js. The generated
-    property mappings are by convention the first object entry of an @context
-    array, the strings before it are parent schema references. Without a generated
-    section the first object block is hand written, so an empty block is inserted
-    ahead of it. A string or object @context is left as it is. Modifies schema in
-    place.
-    """
-    if not schema:
-        return
-    context = schema.get("@context")
-    if not isinstance(context, list):
-        return
-    index = next((i for i, e in enumerate(context) if isinstance(e, dict)), -1)
-    if not had_generated_section:
-        context.insert(len(context) if index == -1 else index, {})
-        return
-    if index != -1:
-        context[index] = {}
-    else:
-        context.append({})
+    Port of osl.util.applyGeneratedJsonLdContext in PageBot.js. JSON-LD needs
+    the @context at the root, so the generated and the manual entries share one
+    array. Contract: the generated entries come first, the parent and
+    characteristic schema references followed by the generated object, which is
+    the first object of the array. Every entry after it is manual. A later term
+    definition replaces an earlier one, so the manual entries override the
+    generated ones, like every other root member overrides $defs/generated.
 
-
-def merge_generated_jsonld_context(schema: dict, generated_context: Any) -> None:
-    """Merges the @context of a generated schema into the schema.
-
-    Port of the @context handling of osl.util.postProcessPage in PageBot.js. The
-    generated mappings are merged into the first object block of the @context
-    array only, which reset_generated_jsonld_context() reserved. oold's
-    aggregate_generated_schemas() collapses all object blocks into one, which
-    would fuse a hand written block with the generated one. String entries
-    (parent schema references) of the generated context are appended when new.
-    Modifies schema in place.
+    The generated prefix, up to and including the first object, is rebuilt from
+    generated_contexts on every save. Without a generated section the schema was
+    never generated in this layout: its first object is manual and is kept, only
+    the leading references are replaced. A string or object @context counts as
+    an array with one entry. Modifies schema in place.
     """
     existing = schema.get("@context")
     if isinstance(existing, list):
-        context_list = existing
+        entries = existing
     else:
-        context_list = [existing] if existing else []
-    entries = (
-        generated_context
-        if isinstance(generated_context, list)
-        else [generated_context]
+        entries = [existing] if existing else []
+    first_object = next(
+        (i for i, entry in enumerate(entries) if isinstance(entry, dict)), None
     )
-    generated_object: dict = {}
-    for entry in entries:
-        if isinstance(entry, dict):
-            generated_object = merge_deep(generated_object, entry)
-        elif entry and entry not in context_list:
-            context_list.append(entry)
-    index = next((i for i, e in enumerate(context_list) if isinstance(e, dict)), -1)
-    if index == -1:
-        context_list.append(generated_object)
+    if first_object is None:
+        manual = []
+    elif had_generated_section:
+        manual = entries[first_object + 1 :]
     else:
-        context_list[index] = merge_deep(context_list[index], generated_object)
-    schema["@context"] = context_list
+        manual = entries[first_object:]
+
+    references: List[str] = []
+    generated_object: dict = {}
+    for context in generated_contexts:
+        for entry in context if isinstance(context, list) else [context]:
+            if isinstance(entry, dict):
+                generated_object = merge_deep(generated_object, entry)
+            elif entry and entry not in references:
+                references.append(entry)
+    schema["@context"] = [*references, generated_object, *manual]
 
 
 def strip_root_members_superseded_by_generated(
@@ -2736,27 +2719,25 @@ class OSW(BaseModel):
                         and SCHEMA_GEN_DEF_KEY in stored_schema[SCHEMA_DEF_KEY]
                     )
                     # Regenerate the generated section from scratch.
-                    if definitions:
-                        # @context belongs at the root, so it cannot be dropped
-                        # together with the generated section and is reset on its
-                        # own. ROOT_LEVEL is left out on purpose: its templates
-                        # emit parent references only, so reserving a block there
-                        # would insert an empty object into every hand written
-                        # context without ever filling it.
-                        reset_generated_jsonld_context(
-                            stored_schema, had_generated_section
-                        )
                     # in both modes, like the form editor: a page that switched
                     # mode keeps a pointer to a section that no longer exists
                     remove_generated_schema_section(
                         stored_schema, SCHEMA_DEF_KEY, SCHEMA_GEN_DEF_KEY
                     )
                     if definitions:
-                        for generated_schema in generated_schemas.values():
-                            if "@context" in generated_schema:
-                                merge_generated_jsonld_context(
-                                    stored_schema, generated_schema.pop("@context")
-                                )
+                        # @context belongs at the root, so it cannot be dropped
+                        # together with the generated section and is rebuilt on
+                        # its own. ROOT_LEVEL is left out on purpose: its
+                        # templates emit parent references only.
+                        generated_contexts = [
+                            generated_schema.pop("@context")
+                            for generated_schema in generated_schemas.values()
+                            if "@context" in generated_schema
+                        ]
+                        if generated_contexts:
+                            apply_generated_jsonld_context(
+                                stored_schema, generated_contexts, had_generated_section
+                            )
                     new_schema = aggregate_generated_schemas(
                         AggregateGeneratedSchemasParam(
                             target_schema=stored_schema,

@@ -14,9 +14,8 @@ import pytest
 
 from osw.core import (
     AddOverwriteClassOptions,
-    merge_generated_jsonld_context,
+    apply_generated_jsonld_context,
     remove_generated_schema_section,
-    reset_generated_jsonld_context,
     strip_root_members_superseded_by_generated,
 )
 from tests.schema_harness import (
@@ -94,126 +93,111 @@ def test_remove_generated_section_uses_the_given_keys():
 
 
 # ---------------------------------------------------------------------------
-# reset_generated_jsonld_context
+# apply_generated_jsonld_context: the @context contract
+# https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/57
 # ---------------------------------------------------------------------------
 
-
-def test_reset_context_empties_the_generated_block_in_place():
-    schema = {"@context": ["/wiki/Category:Parent?action=raw", {"v": "ex:v"}]}
-
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-
-    assert schema["@context"] == ["/wiki/Category:Parent?action=raw", {}]
+PARENT = "/wiki/Category:Parent?action=raw&slot=jsonschema"
+SOFTWARE = "/wiki/Category:Software?action=raw&slot=jsonschema"
+CHAR = "/wiki/Category:Char?action=raw&slot=jsonschema"
 
 
-def test_reset_context_reserves_a_block_before_a_hand_written_one():
-    """Without a previous generated section the first object block is manual.
+def test_context_switch_from_root_level_puts_references_before_manual():
+    """The WebService case on the dev wiki.
 
-    Emptying it would delete hand written mappings, so an empty block is
-    inserted ahead of it to take the generated mappings.
+    The parent context defines the prefix 'schema', the page maps a property of
+    the same name. Appending the parent after the manual block let the prefix
+    win and the property lost its SMW mapping. The manual block has to stay last.
     """
-    schema = {"@context": ["/wiki/Category:Parent?action=raw", {"manual": "ex:m"}]}
+    manual = {"schema": "Property:HasUrlSchema", "url": "Property:HasUrl"}
+    schema = {"@context": [manual]}
 
-    reset_generated_jsonld_context(schema, had_generated_section=False)
+    apply_generated_jsonld_context(
+        schema, [[SOFTWARE, {}]], had_generated_section=False
+    )
+
+    assert schema["@context"] == [SOFTWARE, {}, manual]
+
+
+def test_context_added_characteristic_goes_before_the_manual_entries():
+    manual = {"a": {"@id": "Property:HasA", "@type": "@id"}}
+    schema = {"@context": [PARENT, {"a": "Property:HasA"}, manual]}
+
+    apply_generated_jsonld_context(
+        schema,
+        [[PARENT, CHAR, {"a": "Property:HasA", "c": "Property:HasC"}]],
+        had_generated_section=True,
+    )
 
     assert schema["@context"] == [
-        "/wiki/Category:Parent?action=raw",
-        {},
-        {"manual": "ex:m"},
+        PARENT,
+        CHAR,
+        {"a": "Property:HasA", "c": "Property:HasC"},
+        manual,
     ]
 
 
-def test_reset_context_appends_a_block_when_there_is_none():
-    schema = {"@context": ["/wiki/Category:Parent?action=raw"]}
+def test_context_removed_characteristic_and_its_terms_disappear():
+    manual = {"m": "Property:HasM"}
+    schema = {"@context": [PARENT, CHAR, {"a": "x", "c": "y"}, manual]}
 
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-
-    assert schema["@context"] == ["/wiki/Category:Parent?action=raw", {}]
-
-
-@pytest.mark.parametrize("context", ["/wiki/Category:Parent?action=raw", {"v": "ex:v"}])
-def test_reset_context_leaves_a_string_or_object_context(context):
-    """Only the array form carries a generated block by convention."""
-    schema = {"@context": context}
-
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-
-    assert schema["@context"] == context
-
-
-def test_reset_context_tolerates_an_empty_schema():
-    reset_generated_jsonld_context(None, had_generated_section=True)
-    reset_generated_jsonld_context({}, had_generated_section=True)
-
-
-# ---------------------------------------------------------------------------
-# merge_generated_jsonld_context
-# ---------------------------------------------------------------------------
-
-
-def test_merge_context_fills_only_the_reserved_block():
-    """A manual block placed after the generated one must stay separate.
-
-    oold's aggregate_generated_schemas() collapses every object entry into one,
-    which fused the two. The next reset would then delete the manual mappings
-    along with the generated ones.
-    """
-    schema = {"@context": ["/wiki/Category:Parent?action=raw", {}, {"manual": "ex:m"}]}
-
-    merge_generated_jsonld_context(schema, [{"gen": "ex:g"}])
-
-    assert schema["@context"] == [
-        "/wiki/Category:Parent?action=raw",
-        {"gen": "ex:g"},
-        {"manual": "ex:m"},
-    ]
-
-
-def test_merge_context_appends_a_new_parent_reference_once():
-    schema = {"@context": ["/wiki/Category:P1?action=raw", {}]}
-
-    merge_generated_jsonld_context(
-        schema, ["/wiki/Category:P1?action=raw", "/wiki/Category:P2?action=raw", {}]
+    apply_generated_jsonld_context(
+        schema, [[PARENT, {"a": "x"}]], had_generated_section=True
     )
 
-    assert schema["@context"].count("/wiki/Category:P1?action=raw") == 1
-    assert "/wiki/Category:P2?action=raw" in schema["@context"]
+    assert schema["@context"] == [PARENT, {"a": "x"}, manual]
 
 
-def test_reset_and_merge_drop_the_mappings_of_a_former_parent():
-    """The reference case: a Characteristic whose parent changes.
+def test_context_first_object_belongs_to_the_generator():
+    """A manual mapping in the first object is replaced, it has to go into a
+    later object."""
+    schema = {"@context": [PARENT, {"a": "Property:HasA", "x": "Property:MyX"}]}
 
-    The term mappings of the old parent must not survive, or JSON-LD expansion
-    keeps using terms of a superclass the Category no longer declares.
-    """
-    schema = {"@context": ["/wiki/Category:P1?action=raw", {"v": "ex:v"}]}
-
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-    merge_generated_jsonld_context(
-        schema, ["/wiki/Category:P2?action=raw", {"w": "ex:w"}]
+    apply_generated_jsonld_context(
+        schema, [[PARENT, {"a": "Property:HasA"}]], had_generated_section=True
     )
 
-    (block,) = [e for e in schema["@context"] if isinstance(e, dict)]
-    assert block == {"w": "ex:w"}
+    assert schema["@context"] == [PARENT, {"a": "Property:HasA"}]
 
 
-def test_reset_and_merge_keep_the_reference_of_a_former_parent():
-    """Known deviation, shared with the form editor.
+def test_context_manual_strings_after_the_first_object_stay():
+    external = "https://example.org/context.jsonld"
+    schema = {"@context": [PARENT, {}, external, {"m": "Property:HasM"}]}
 
-    The string entries of @context are parent schema references. They carry no
-    marker that tells a stale generated one from a hand written one, so the
-    reference of a removed superclass stays in the list. Only the term mappings
-    are rebuilt. Removing the stale reference needs a record of what the last
-    generation wrote.
-    """
-    schema = {"@context": ["/wiki/Category:P1?action=raw", {"v": "ex:v"}]}
+    apply_generated_jsonld_context(schema, [[PARENT, {}]], had_generated_section=True)
 
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-    merge_generated_jsonld_context(
-        schema, ["/wiki/Category:P2?action=raw", {"w": "ex:w"}]
+    assert schema["@context"] == [PARENT, {}, external, {"m": "Property:HasM"}]
+
+
+def test_context_merges_the_contexts_of_several_templates():
+    schema = {}
+
+    apply_generated_jsonld_context(
+        schema,
+        [[PARENT, {"a": "x"}], [PARENT, CHAR, {"b": "y"}]],
+        had_generated_section=False,
     )
 
-    assert "/wiki/Category:P1?action=raw" in schema["@context"]
+    assert schema["@context"] == [PARENT, CHAR, {"a": "x", "b": "y"}]
+
+
+@pytest.mark.parametrize(
+    "context, had_generated_section, expected",
+    [
+        (PARENT, False, [PARENT, {}]),
+        ({"m": "x"}, False, [PARENT, {}, {"m": "x"}]),
+        ({"g": "x"}, True, [PARENT, {}]),
+        (None, True, [PARENT, {}]),
+    ],
+)
+def test_context_string_object_or_missing_counts_as_one_entry(
+    context, had_generated_section, expected
+):
+    schema = {"@context": context} if context is not None else {}
+
+    apply_generated_jsonld_context(schema, [[PARENT, {}]], had_generated_section)
+
+    assert schema["@context"] == expected
 
 
 # ---------------------------------------------------------------------------

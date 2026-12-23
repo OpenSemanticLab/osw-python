@@ -21,6 +21,7 @@ from osw.service import errors
 from osw.service.config import Settings
 from osw.service.context import Context
 from osw.service.filetransfer import download_to_file, upload_from_file
+from osw.service.labels import LabelsParam, build_labels
 from osw.service.ledger import LedgerRecord
 from osw.service.names import resolve_bare_name
 from osw.service.ops.files import _file_controller
@@ -171,7 +172,9 @@ def upload_file_from_dir(
     file_name: str,
     title: Optional[str] = None,
     name: Optional[str] = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
+    overwrite_meta: Optional[bool] = None,
+    labels: LabelsParam = None,
 ) -> dict:
     """Upload a file from the operator-configured files directory to the wiki.
 
@@ -181,8 +184,15 @@ def upload_file_from_dir(
     ``file_name``). Use this for large files; for small binary content a
     client already holds, upload_file_content is simpler. Records the page in
     the provenance ledger. Returns the title, the file name, the size in
-    bytes and the url, never a path.
+    bytes and the url, never a path. On an existing page the upload
+    is refused unless overwrite=true (default false). overwrite_meta is false
+    by default: with overwrite=true the stored name and label are kept and the
+    upload is refused when the name would change or a given label differs;
+    overwrite_meta=true replaces them. labels is a list
+    of objects with text and lang (default en); it replaces the default label
+    (the file name).
     """
+    label_models = build_labels(labels)
     src = _resolve_name(ctx.settings, file_name)
     try:
         src_is_file = src.is_file()
@@ -199,7 +209,7 @@ def upload_file_from_dir(
     else:
         wf = WikiFileController(osw=ctx.osw)
     try:
-        upload_from_file(wf, src, name, overwrite)
+        upload_from_file(wf, src, name, overwrite, overwrite_meta, label_models)
         size = src.stat().st_size
     except OSError as exc:
         raise _access_error("read", src.name, exc) from None

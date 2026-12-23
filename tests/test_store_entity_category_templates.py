@@ -6,7 +6,12 @@ dev wiki on 2026-11-05 (revisions 134604 and 134605). The form editor only added
 "version": "0.1.0" to each jsondata.
 
 The test stores the after-jsondata offline on top of the before-jsonschema and
-expects the jsonschema the form editor wrote. The meta category pages come from
+expects the jsonschema the form editor wrote, except for @context. That follows
+the @context contract: the generated prefix up to the first object is rebuilt,
+every entry after it is kept. The editor of that day took the first object block
+as generated and appended new references at the end, so its @context differs
+(https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/57).
+The meta category pages come from
 the package files in tests/fixtures/category_template_selection/meta, so no wiki
 is read or written.
 """
@@ -21,7 +26,6 @@ from opensemantic.core.v1 import Category
 from osw.core import (
     OSW,
     collect_category_template_titles,
-    reset_generated_jsonld_context,
     strip_root_members_superseded_by_generated,
 )
 from osw.wtsite import WtPage
@@ -115,8 +119,20 @@ def test_store_matches_form_editor_save(monkeypatch, name):
 
     schema, site = _store_offline(monkeypatch, after["jsondata"], before["jsonschema"])
 
-    assert schema == after["jsonschema"]
+    expected = copy.deepcopy(after["jsonschema"])
+    context = schema.pop("@context")
+    expected.pop("@context")
+    assert schema == expected
     assert CHARACTERISTIC_TYPE in site.requested
+
+    before_context = before["jsonschema"]["@context"]
+    first_before = next(i for i, e in enumerate(before_context) if isinstance(e, dict))
+    # without a generated section the first object was manual and is kept
+    if "generated" not in before["jsonschema"].get("$defs", {}):
+        first_before -= 1
+    first_now = next(i for i, e in enumerate(context) if isinstance(e, dict))
+    assert all(isinstance(e, str) for e in context[:first_now])
+    assert context[first_now + 1 :] == before_context[first_before + 1 :]
 
 
 @pytest.mark.parametrize("name", sorted(PAGES))
@@ -158,22 +174,6 @@ def test_collect_follows_allof_in_wiki_order():
     )
 
     assert titles == ["Category:Category", CHARACTERISTIC_TYPE]
-
-
-def test_reset_context_keeps_manual_block_when_never_generated():
-    schema = {"@context": ["/wiki/Category:A", {"manual": "x"}]}
-
-    reset_generated_jsonld_context(schema, had_generated_section=False)
-
-    assert schema["@context"] == ["/wiki/Category:A", {}, {"manual": "x"}]
-
-
-def test_reset_context_empties_generated_block():
-    schema = {"@context": ["/wiki/Category:A", {"gen": "x"}, {"manual": "y"}]}
-
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-
-    assert schema["@context"] == ["/wiki/Category:A", {}, {"manual": "y"}]
 
 
 def test_strip_keeps_manual_siblings():

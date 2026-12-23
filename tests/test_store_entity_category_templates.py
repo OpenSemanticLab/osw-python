@@ -6,7 +6,12 @@ dev wiki on 2026-11-05 (revisions 134604 and 134605). The form editor only added
 "version": "0.1.0" to each jsondata.
 
 The test stores the after-jsondata offline on top of the before-jsonschema and
-expects the jsonschema the form editor wrote. The meta category pages come from
+expects the jsonschema the form editor wrote, except for the root members 'type'
+and 'required': the editor of that day removed every root member that the
+generated section also defines, which issue 60 restricted to the page identity
+and repeated allOf refs, so these equal root members stay
+(https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/60).
+The meta category pages come from
 the package files in tests/fixtures/category_template_selection/meta, so no wiki
 is read or written.
 """
@@ -22,7 +27,7 @@ from osw.core import (
     OSW,
     collect_category_template_titles,
     reset_generated_jsonld_context,
-    strip_root_members_superseded_by_generated,
+    strip_root_identity_members,
 )
 from osw.wtsite import WtPage
 
@@ -115,7 +120,10 @@ def test_store_matches_form_editor_save(monkeypatch, name):
 
     schema, site = _store_offline(monkeypatch, after["jsondata"], before["jsonschema"])
 
-    assert schema == after["jsonschema"]
+    expected = copy.deepcopy(after["jsonschema"])
+    for key in ("type", "required"):
+        expected[key] = before["jsonschema"][key]
+    assert schema == expected
     assert CHARACTERISTIC_TYPE in site.requested
 
 
@@ -184,7 +192,7 @@ def test_strip_keeps_manual_siblings():
     }
     generated = {"uuid": "u", "properties": {"type": {"default": ["x"]}}}
 
-    assert strip_root_members_superseded_by_generated(root, generated) is True
+    assert strip_root_identity_members(root, generated) is True
     assert root == {"title": "t", "properties": {"type": {"minItems": 1}}}
 
 

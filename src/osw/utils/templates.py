@@ -106,6 +106,58 @@ def helper_replace(this, options, find, replace, flags=None):
     return string.replace(find, replace)
 
 
+class _JsArray(list):
+    """A list that renders like an array in Handlebars.js.
+
+    pybars renders a list with its Python repr, e.g. "['Category:A']" for
+    "{{{range}}}", where Handlebars.js renders "Category:A": the items joined
+    with a comma. A template that writes a list-valued field into a string then
+    produces a different schema than the wiki form editor.
+    """
+
+    def __str__(self):
+        return ",".join(_js_str(item) for item in self)
+
+    def __getitem__(self, key):
+        # pybars resolves a path segment such as [0] or length on a list only
+        # when the type is exactly list, a subclass gets the segment as a string
+        if isinstance(key, str):
+            if key == "length":
+                return len(self)
+            if not key.isdigit():
+                raise KeyError(key)
+            key = int(key)
+            if key >= len(self):
+                return {}
+        return super().__getitem__(key)
+
+
+def _js_str(value) -> str:
+    """The string Handlebars.js gives a value inside a joined array."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, dict):
+        return "[object Object]"
+    return str(value)
+
+
+def _with_js_arrays(data):
+    """Copy of data with every list replaced by a _JsArray.
+
+    An integral float becomes an int: JavaScript has one number type, so
+    Handlebars.js renders 1.0 from the JSON data as "1".
+    """
+    if isinstance(data, list):
+        return _JsArray(_with_js_arrays(item) for item in data)
+    if isinstance(data, dict):
+        return {key: _with_js_arrays(value) for key, value in data.items()}
+    if isinstance(data, float) and data.is_integer() and abs(data) < 1e21:
+        return int(data)
+    return data
+
+
 def eval_compiled_handlebars_template(
     compiled_template, data, helpers=None, partials=None, add_self_as_partial=True
 ):
@@ -142,7 +194,7 @@ def eval_compiled_handlebars_template(
     if add_self_as_partial:
         partials["self"] = compiled_template
 
-    return compiled_template(data, helpers=helpers, partials=partials)
+    return compiled_template(_with_js_arrays(data), helpers=helpers, partials=partials)
 
 
 def eval_handlebars_template(

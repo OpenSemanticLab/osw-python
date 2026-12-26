@@ -228,6 +228,23 @@ host path.
   unless `overwrite=true`, and it stays available in read-only mode because it
   writes nothing to the wiki. `upload_file_from_dir` is a wiki write.
 
+  `download_file_to_dir` names the local file with `filename_mode`, unless you
+  pass `file_name`, which always wins. The modes are `name_and_osw_id` (the
+  default, for example `My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`),
+  `name` (`My_textfile.txt`) and `osw_id`
+  (`OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`). The name is the one stored on the
+  file page. A page without a stored name is saved under the `osw_id` form.
+
+  `upload_file_from_dir` reads the file name to find the target page. A name of
+  the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and
+  stores `<name>` as the name of the file. A name of the form
+  `<OSW-ID><suffixes>` goes to the page of that OSW-ID, which is created when it
+  does not exist yet, with the file name as its name. Any other name creates a
+  new page with a new OSW-ID. The parameters `title` and `name` override what
+  the file name gives.
+
+  The stored name is the file name without its last extension, for example photo.png is stored as photo.
+
 ```json
 "env": {
   "OSW_DOMAIN": "wiki-dev.open-semantic-lab.org",

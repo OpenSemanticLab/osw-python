@@ -26,7 +26,26 @@ osw search ask '[[Category:Item]]' --limit 5
 osw entity get 'Item:OSW1234...' --json | jq .
 osw file cat 'File:Example.csv'                            # inline text
 osw file download 'File:Example.csv' --target-dir ./tmp    # to disk
+osw file download 'File:Example.csv' --filename-mode name   # keep the stored name
+osw file upload ./My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt
 ```
+
+`osw file download` saves the file under a name that depends on
+`--filename-mode`: `name_and_osw_id` (the default, for example
+`My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`), `name`
+(`My_textfile.txt`) or `osw_id` (`OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`). The
+name is the one stored on the file page. A page without a stored name is saved
+under the `osw_id` form.
+
+`osw file upload` reads the local file name to find the target page. A name of
+the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and stores
+`<name>` as the name of the file. A name of the form `<OSW-ID><suffixes>` goes
+to the page of that OSW-ID, which is created when it does not exist yet, with
+the file name as its name. Any other name, for example `photo.png`, creates a
+new page with a new OSW-ID. `--target-title` and `--name` override what the file
+name gives.
+
+The stored name is the file name without its last extension, for example photo.png is stored as photo.
 
 Commands are grouped by subject:
 

@@ -4,6 +4,7 @@ Offline: the wiki is a MagicMock that records the upload and the stored entity.
 """
 
 import base64
+import re
 from io import BytesIO
 from unittest.mock import MagicMock
 
@@ -920,5 +921,7 @@ def test_cli_file_commands_build_and_show_the_label_option(command):
     result = CliRunner(mix_stderr=False).invoke(app, ["file", command, "--help"])
 
     assert result.exit_code == 0, result.stderr
-    assert "--label" in result.stdout
-    assert "[LANG=]TEXT" in result.stdout
+    # CI prints the help with color codes; compare the visible text only.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert "--label" in text
+    assert "[LANG=]TEXT" in text

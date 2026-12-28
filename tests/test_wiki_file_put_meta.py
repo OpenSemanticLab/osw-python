@@ -909,3 +909,16 @@ def test_cli_and_mcp_refuse_a_suffix_mismatch_the_same_way(
     assert "must match" in mcp["error"]
     assert _calls(fake) == (0, 0)
     assert str(tmp_path) not in str(mcp)
+
+
+# -- the CLI app builds ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["upload", "write"])
+def test_cli_file_commands_build_and_show_the_label_option(command):
+    """typer raises while building a command whose option type it cannot map."""
+    result = CliRunner(mix_stderr=False).invoke(app, ["file", command, "--help"])
+
+    assert result.exit_code == 0, result.stderr
+    assert "--label" in result.stdout
+    assert "[LANG=]TEXT" in result.stdout

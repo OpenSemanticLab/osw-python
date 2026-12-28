@@ -42,11 +42,15 @@ def parse_label_option(value: str) -> LabelInput:
     return LabelInput(text=value, lang=DEFAULT_LANG)
 
 
-LabelsParam = Annotated[
-    Optional[List[LabelInput]],
+LabelsParam = Optional[List[LabelInput]]
+"""The ``labels`` parameter of an operation. The MCP schema is a list of
+``{"text", "lang"}`` objects. The CLI cannot take that type, so
+:data:`CliLabelsParam` stands in for it there (see ``osw.cli.main``)."""
+
+CliLabelsParam = Annotated[
+    Optional[List[str]],
     typer.Option(
         "--label",
-        parser=parse_label_option,
         metavar="[LANG=]TEXT",
         help=(
             "Label of the file page. Repeat for several languages. Use "
@@ -55,6 +59,8 @@ LabelsParam = Annotated[
         ),
     ),
 ]
+"""The CLI form of ``labels``: plain strings, each mapped through
+:func:`parse_label_option` before the operation runs."""
 
 
 def build_labels(labels: Optional[List[Any]]) -> Optional[List[model.Label]]:

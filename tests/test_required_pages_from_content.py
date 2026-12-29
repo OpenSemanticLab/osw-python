@@ -2,7 +2,10 @@
 
 import json
 
-from osw.controller.page_package import get_required_pages_from_file
+from osw.controller.page_package import (
+    get_required_pages_from_content,
+    get_required_pages_from_file,
+)
 
 ITEM = "Item:OSW" + "a" * 32
 FILE = "File:OSW" + "b" * 32 + ".png"
@@ -62,3 +65,25 @@ def test_characterize_main_has_no_patterns(tmp_path):
         fp = tmp_path / name
         fp.write_text("[[Category:OSWc0ffee]] " + ITEM, encoding="utf-8")
         assert get_required_pages_from_file(fp) == []
+
+
+def test_content_dict_matches_file(tmp_path):
+    assert get_required_pages_from_content("jsondata", JSONDATA) == EXPECTED_JSONDATA
+    assert (
+        get_required_pages_from_content("jsonschema", JSONSCHEMA)
+        == EXPECTED_JSONSCHEMA
+    )
+
+
+def test_content_str_matches_file(tmp_path):
+    text = json.dumps(JSONSCHEMA, indent=4, ensure_ascii=False)
+    assert get_required_pages_from_content("jsonschema", text) == EXPECTED_JSONSCHEMA
+
+
+def test_content_list_is_serialized():
+    assert get_required_pages_from_content("jsondata", [JSONDATA]) == EXPECTED_JSONDATA
+
+
+def test_content_slot_without_patterns_is_empty():
+    assert get_required_pages_from_content("main", "[[Category:OSWc0ffee]]") == []
+    assert get_required_pages_from_content("unknown", {"a": ITEM}) == []

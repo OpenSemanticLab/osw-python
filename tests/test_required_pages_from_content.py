@@ -70,8 +70,7 @@ def test_characterize_main_has_no_patterns(tmp_path):
 def test_content_dict_matches_file(tmp_path):
     assert get_required_pages_from_content("jsondata", JSONDATA) == EXPECTED_JSONDATA
     assert (
-        get_required_pages_from_content("jsonschema", JSONSCHEMA)
-        == EXPECTED_JSONSCHEMA
+        get_required_pages_from_content("jsonschema", JSONSCHEMA) == EXPECTED_JSONSCHEMA
     )
 
 

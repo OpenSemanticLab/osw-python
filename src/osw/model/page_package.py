@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Literal, Optional, Union
 
 from pydantic.v1 import BaseModel
 
@@ -8,6 +8,12 @@ from pydantic.v1 import BaseModel
 class PagePackagePageSlot(BaseModel):
     url: Optional[str]
     urlPath: Optional[str]
+    content: Optional[Union[str, list, dict]]
+    """Inline slot content (transfer envelope). A str for text slots, a JSON
+    object or array for JSON slots. list comes before dict because pydantic v1
+    would coerce a list of pairs, or an empty list, into a dict."""
+    content_model: Optional[str]
+    """The content model of the inline content, e.g. "wikitext" or "json"."""
 
 
 class PagePackagePage(BaseModel):
@@ -41,6 +47,12 @@ class PagePackagePage(BaseModel):
     slots: Dict[str, PagePackagePageSlot]
     """Slots used to store data, e.g., the main slot, storing the wiki text of the
     page. Other slots could be jsondata, jsonschema etc."""
+    file_content_base64: Optional[str]
+    """Transfer envelope: the binary of a file page, base64 encoded."""
+    file_sha256: Optional[str]
+    """Transfer envelope: hex sha256 digest of the decoded binary."""
+    file_mime: Optional[str]
+    """Transfer envelope: the media type of the binary."""
 
 
 class PagePackageNamespaceSettings(BaseModel):
@@ -158,6 +170,36 @@ class PagePackageBundle(BaseModel):
     packages: Dict[str, PagePackage]
     """Holds the set of packages, with the package name as the key
     and the set of package parameters as the values."""
+
+
+class PageTransferSource(BaseModel):
+    """Origin of a page transfer envelope."""
+
+    domain: str
+    url: str
+    revision_ids: Dict[str, int] = {}
+    """Revision id per exported page title."""
+    exported_at: str
+
+
+class PageTransferDependency(BaseModel):
+    """A page that the exported page depends on."""
+
+    title: str
+    depth: int
+    included: bool
+
+
+class PageTransferEnvelope(BaseModel):
+    """Self-contained transfer of pages (slots and file binaries) between wikis.
+    The order of pages is the write order."""
+
+    format: Literal["osw-page-package"] = "osw-page-package"
+    version: Literal[1] = 1
+    source: PageTransferSource
+    pages: List[PagePackagePage]
+    dependencies: List[PageTransferDependency] = []
+    dependencies_complete: bool = True
 
 
 class PagePackageConfig(BaseModel):

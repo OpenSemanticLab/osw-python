@@ -27,18 +27,32 @@ from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
 
 
-def read_file_bytes(ctx: Context, title: str) -> tuple[bytes, Optional[str]]:
+def decode_base64_strict(value: str, name: str = "content_base64") -> bytes:
+    """Decode base64 strictly (no line breaks or other stray characters).
+
+    Raises ``InvalidInput`` naming ``name`` when ``value`` is not valid base64.
+    """
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise errors.InvalidInput(f"{name} is not valid base64: {exc}") from exc
+
+
+def read_file_bytes(
+    ctx: Context, title: str, max_bytes: Optional[int] = None
+) -> tuple[bytes, Optional[str]]:
     """Read a wiki file's bytes and Content-Type, capped by ``max_file_bytes``.
 
     Not an operation: the MCP adapter serves it as the ``osw-file://{title}``
     resource. Reads at most ``max_file_bytes`` plus one, so an oversized file
-    is never pulled fully into memory.
+    is never pulled fully into memory. ``max_bytes`` replaces the setting for
+    callers with another limit.
     """
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
 
-    cap = ctx.settings.max_file_bytes
+    cap = ctx.settings.max_file_bytes if max_bytes is None else max_bytes
     wf = _file_controller(ctx, title, page)
     stream = wf.get()
     try:
@@ -231,10 +245,7 @@ def upload_file_content(
             "the limit, or use upload_file_from_dir when OSW_FILES_DIR is "
             "configured."
         )
-    try:
-        data = base64.b64decode(content_base64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise errors.InvalidInput(f"content_base64 is not valid base64: {exc}") from exc
+    data = decode_base64_strict(content_base64)
     if len(data) > cap:
         raise errors.TooLarge(
             f"The decoded content is {len(data)} bytes, larger than the limit "

@@ -1492,7 +1492,7 @@ class WtSite:
                     wtSite=self, title=f"{namespace}:{name}", do_init=not param.offline
                 )
                 if selected_slots is None:
-                    _selected_slots = page["slots"]
+                    _selected_slots = dict(page["slots"])
                     # default to "main" if no slots are selected
                     if len(_selected_slots.keys()) == 0:
                         _selected_slots = {"main": ""}
@@ -1502,6 +1502,11 @@ class WtSite:
                         for slot_name, slot_dict in page["slots"].items()
                         if slot_name in selected_slots
                     }
+                # WtPage.dump stores the main slot in urlPath, not in slots
+                if page.get("urlPath") and (
+                    selected_slots is None or "main" in selected_slots
+                ):
+                    _selected_slots.setdefault("main", "")
                 for slot_name, slot_dict in _selected_slots.items():
                     if slot_name == "main":
                         # Main slot is special

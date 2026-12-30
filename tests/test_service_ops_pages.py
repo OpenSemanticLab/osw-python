@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import re
+import sys
 
 import pytest
 
@@ -866,3 +867,40 @@ def test_import_compare_ignores_copied_from():
 
     assert out["pages"][0]["action"] == "unchanged"
     assert _writes(target) == []
+
+
+# -- size limit edge cases --------------------------------------------------
+def test_export_non_ascii_package_below_cap_is_not_refused():
+    site = FakeSite(SRC).add(ITEM, main="\u4e2d" * 600)
+    envelope, info = pages.build_envelope(_ctx(site), ITEM, cap=None)
+    size = pages.export_result(envelope, info)["size"]
+
+    envelope, info = pages.build_envelope(_ctx(site), ITEM, cap=size + 100)
+
+    assert pages.export_result(envelope, info)["size"] == size
+
+
+def test_export_without_cap_reads_file_without_a_huge_read_size(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from osw.service.ops import files
+
+    def read(n=None):
+        if n is not None and n > sys.maxsize:
+            raise OverflowError("read size too large")
+        return PNG
+
+    stream = MagicMock()
+    stream.read.side_effect = read
+    stream.headers = {"Content-Type": "image/png"}
+    wf = MagicMock()
+    wf.get.return_value = stream
+    monkeypatch.setattr(files, "_file_controller", lambda ctx, title, page=None: wf)
+    monkeypatch.setattr(pages, "read_file_bytes", files.read_file_bytes)
+    site = _source()
+
+    _envelope, info = pages.build_envelope(
+        _ctx(site), ITEM, include_files=True, cap=None
+    )
+
+    assert info["files"][0]["size"] == len(PNG)

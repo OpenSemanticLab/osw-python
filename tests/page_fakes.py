@@ -114,9 +114,11 @@ def make_ctx(site, **settings):
     )
 
 
-def fake_read_file_bytes(ctx, title, max_bytes=None):
+def fake_read_file_bytes(ctx, title, max_bytes=None, *, unlimited=False):
     """Stands in for ``read_file_bytes``: serves ``site.files``, honoring the limit."""
     limit = ctx.settings.max_file_bytes if max_bytes is None else max_bytes
+    if unlimited:
+        limit = float("inf")
     data = ctx.osw.site.files.get(title)
     if data is None:
         raise errors.NotFound(f"File '{title}' does not exist.")

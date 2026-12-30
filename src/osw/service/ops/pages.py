@@ -20,7 +20,6 @@ import copy
 import hashlib
 import json
 import re
-import sys
 import urllib.parse
 from datetime import datetime, timezone
 from io import BytesIO
@@ -258,7 +257,6 @@ def build_envelope(
     included.sort(key=lambda d: -d.depth)  # stable: deepest first
 
     order = [d.title for d in included] + file_titles + [title]
-    max_file_bytes = sys.maxsize if cap is None else cap * 3 // 4
     estimate = 0
     files: list[dict] = []
     pages: list[PagePackagePage] = []
@@ -277,7 +275,11 @@ def build_envelope(
         package_page = PagePackagePage(name=name, namespace=namespace, slots=slots)
         if _is_file_title(page_title):
             try:
-                raw, mime = read_file_bytes(ctx, page_title, max_bytes=max_file_bytes)
+                raw, mime = (
+                    read_file_bytes(ctx, page_title, unlimited=True)
+                    if cap is None
+                    else read_file_bytes(ctx, page_title, max_bytes=cap * 3 // 4)
+                )
             except errors.TooLarge as exc:
                 raise too_large(f"File '{page_title}' is too large to export.") from exc
             if cap is not None and estimate + (len(raw) * 4 + 2) // 3 > cap:
@@ -287,7 +289,11 @@ def build_envelope(
             package_page.file_sha256 = digest
             package_page.file_mime = mime
             files.append({"title": page_title, "size": len(raw), "sha256": digest})
-        estimate += len(json.dumps(package_page.dict(exclude_none=True)))
+        estimate += len(
+            json.dumps(package_page.dict(exclude_none=True), ensure_ascii=False).encode(
+                "utf-8"
+            )
+        )
         if cap is not None and estimate > cap:
             raise too_large("The package would be larger than the limit.")
         pages.append(package_page)

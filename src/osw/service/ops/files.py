@@ -40,14 +40,19 @@ def decode_base64_strict(value: str, name: str = "content_base64") -> bytes:
 
 
 def read_file_bytes(
-    ctx: Context, title: str, max_bytes: Optional[int] = None
+    ctx: Context,
+    title: str,
+    max_bytes: Optional[int] = None,
+    *,
+    unlimited: bool = False,
 ) -> tuple[bytes, Optional[str]]:
     """Read a wiki file's bytes and Content-Type, capped by ``max_file_bytes``.
 
     Not an operation: the MCP adapter serves it as the ``osw-file://{title}``
     resource. Reads at most ``max_file_bytes`` plus one, so an oversized file
     is never pulled fully into memory. ``max_bytes`` replaces the setting for
-    callers with another limit.
+    callers with another limit. ``unlimited=True`` reads the whole file with
+    no limit (CLI callers only).
     """
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
@@ -57,11 +62,11 @@ def read_file_bytes(
     wf = _file_controller(ctx, title, page)
     stream = wf.get()
     try:
-        raw = stream.read(cap + 1)
+        raw = stream.read() if unlimited else stream.read(cap + 1)
         content_type = stream.headers.get("Content-Type")
     finally:
         stream.close()
-    if len(raw) > cap:
+    if not unlimited and len(raw) > cap:
         raise errors.TooLarge(
             f"File '{title}' is larger than the limit of {cap} bytes "
             "(OSW_MAX_FILE_BYTES). Raise the limit, or use the "

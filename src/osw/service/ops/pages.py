@@ -19,9 +19,12 @@ import base64
 import copy
 import hashlib
 import json
+import re
 import sys
+import urllib.parse
 from datetime import datetime, timezone
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Optional
 
 import mwclient.errors
@@ -32,6 +35,8 @@ from osw.controller.page_package import get_required_pages_from_content
 from osw.model.page_package import (
     NAMESPACE_CONST_TO_NAMESPACE_MAPPING,
     NAMESPACE_TO_NAMESPACE_CONST_MAPPING,
+    PagePackage,
+    PagePackageBundle,
     PagePackagePage,
     PagePackagePageSlot,
     PageTransferDependency,
@@ -40,9 +45,11 @@ from osw.model.page_package import (
 )
 from osw.service import errors
 from osw.service.context import Context
+from osw.service.names import resolve_bare_name
 from osw.service.ops.files import decode_base64_strict, read_file_bytes
+from osw.service.ops.files_dir import _access_error, _files_root
 from osw.service.registry import operation
-from osw.wtsite import SLOTS, WtSite
+from osw.wtsite import SLOTS, WtSite, slot_file_name, slot_file_text
 
 # Prefix of every edit and upload summary written by an import.
 SUMMARY_PREFIX = "[osw import_page]"
@@ -119,7 +126,7 @@ def _title_of(page: PagePackagePage) -> str:
 
 
 def _namespace_name(title: str) -> Optional[str]:
-    name, const = _split_title(title)
+    _name, const = _split_title(title)
     namespace = NAMESPACE_CONST_TO_NAMESPACE_MAPPING[const]
     return None if namespace == "Main" else namespace
 
@@ -355,6 +362,165 @@ def export_page(
         cap=ctx.settings.max_file_bytes,
     )
     return export_result(envelope, info)
+
+
+# -- save as page package directory ----------------------------------------
+PACKAGES_FILE = "packages.json"
+
+
+def _package_layout(envelope: PageTransferEnvelope) -> list[tuple[Path, str, bytes]]:
+    """``(relative path, kind, bytes)`` of every file of the package directory."""
+    files: list[tuple[Path, str, bytes]] = []
+    for page in envelope.pages:
+        folder = NAMESPACE_CONST_TO_NAMESPACE_MAPPING.get(page.namespace)
+        if folder is None:
+            raise errors.InvalidInput(
+                f"Package page '{page.name}' has an unknown namespace "
+                f"{page.namespace!r}."
+            )
+        for slot, value in page.slots.items():
+            model = value.content_model or SLOTS[slot]["content_model"]
+            name = slot_file_name(page.name, slot, model)
+            text = slot_file_text(value.content)
+            files.append((Path(folder, *name.split("/")), "slot", text.encode("utf-8")))
+        if page.file_content_base64 is not None:
+            raw = decode_base64_strict(
+                page.file_content_base64, f"file_content_base64 of '{page.name}'"
+            )
+            files.append((Path(folder, *page.name.split("/")), "file", raw))
+    return files
+
+
+def write_package_dir(
+    envelope: PageTransferEnvelope, target: Path, *, overwrite: bool = False
+) -> dict:
+    """Write an envelope as a page package directory (``packages.json`` + files).
+
+    The layout is the one ``WtPage.dump`` writes: slot files
+    ``<Namespace>/<name>.slot_<slot>.<content model>``, the binary of a File page
+    at ``<Namespace>/<name>``, and one ``packages.json`` (a ``PagePackageBundle``)
+    that lists them by URL path, without inline content. Refuses to replace an
+    existing file unless ``overwrite`` is true, and checks that before writing
+    anything. Returns the relative paths written; never an absolute path.
+    """
+    layout = _package_layout(envelope)
+    target.mkdir(parents=True, exist_ok=True)
+    package_pages: list[PagePackagePage] = []
+    for page in envelope.pages:
+        folder = NAMESPACE_CONST_TO_NAMESPACE_MAPPING[page.namespace]
+        entry = PagePackagePage(name=page.name, namespace=page.namespace, slots={})
+        jsondata = page.slots.get("jsondata")
+        if jsondata is not None and isinstance(jsondata.content, dict):
+            label = jsondata.content.get("name")
+            if isinstance(label, str):
+                entry.label = label
+        for slot, value in page.slots.items():
+            model = value.content_model or SLOTS[slot]["content_model"]
+            url_path = urllib.parse.quote(
+                f"{folder}/{slot_file_name(page.name, slot, model)}"
+            )
+            if slot == "main":
+                entry.urlPath = url_path
+            else:
+                entry.slots[slot] = PagePackagePageSlot(urlPath=url_path)
+        if page.file_content_base64 is not None:
+            entry.fileURLPath = f"{folder}/{page.name}"
+        package_pages.append(entry)
+
+    requested = _title_of(envelope.pages[-1])
+    global_id = "page-copy." + re.sub(r"[^A-Za-z0-9._-]", "_", requested)
+    bundle = PagePackageBundle(
+        packages={
+            global_id: PagePackage(
+                globalID=global_id,
+                description=(
+                    f"Pages copied from {envelope.source.url} "
+                    f"on {envelope.source.exported_at}."
+                ),
+                version="0.0.0",
+                baseURL="",
+                pages=package_pages,
+            )
+        }
+    )
+    written = [(Path(PACKAGES_FILE), "packages", b""), *layout]
+    if not overwrite:
+        existing = [
+            str(rel.as_posix()) for rel, _, _ in written if (target / rel).exists()
+        ]
+        if existing:
+            raise errors.InvalidInput(
+                f"Already exists in the directory: {', '.join(existing)}. Pass "
+                "overwrite to replace."
+            )
+    text = bundle.json(exclude_none=True, indent=4, ensure_ascii=False)
+    for rel, kind, data in written:
+        path = target / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "packages":
+            path.write_text(text, encoding="utf-8")
+        else:
+            path.write_bytes(data)
+    return {"files": [rel.as_posix() for rel, _, _ in written]}
+
+
+@operation(
+    group="page",
+    surfaces=frozenset({"mcp"}),
+    available=lambda s: s.files_dir is not None,
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=True,
+)
+def save_page_package(
+    ctx: Context,
+    title: str,
+    dir_name: str,
+    include_files: bool = False,
+    dependency_depth: int = 0,
+    max_dependencies: int = 200,
+    overwrite: bool = False,
+) -> dict:
+    """Save a page and its files as a page package in the files directory.
+
+    ``dir_name`` is a bare directory name (no path) inside the
+    operator-configured files directory; it is created when missing. It gets a
+    ``packages.json`` and one file per slot, in the layout of a page package
+    that the osw page package tools read: dependencies listed by
+    dependency_depth are included as pages, include_files adds the files the page
+    refers to. Existing files are only replaced when ``overwrite`` is true.
+    The size limit OSW_MAX_FILE_BYTES applies; over it use `osw page save-package`
+    on the command line. Writes nothing to the wiki. Returns the title, the
+    directory name and the relative file names, never a path.
+    """
+    root = _files_root(ctx.settings)
+    target = resolve_bare_name(root, dir_name)
+    try:
+        if target.exists() and not target.is_dir():
+            raise errors.InvalidInput(f"'{dir_name}' is not a directory.")
+    except OSError as exc:
+        raise _access_error("check", dir_name, exc) from None
+    envelope, info = build_envelope(
+        ctx,
+        title,
+        include_files=include_files,
+        dependency_depth=dependency_depth,
+        max_dependencies=max_dependencies,
+        cap=ctx.settings.max_file_bytes,
+    )
+    try:
+        result = write_package_dir(envelope, target, overwrite=overwrite)
+    except OSError as exc:
+        raise _access_error("write", dir_name, exc) from None
+    return {
+        "title": title,
+        "dir_name": dir_name,
+        "files": result["files"],
+        "pages": [_title_of(p) for p in envelope.pages],
+        "dependencies": [d.dict() for d in envelope.dependencies],
+        "dependencies_complete": envelope.dependencies_complete,
+        "hint": info["hint"],
+    }
 
 
 # -- import -----------------------------------------------------------------

@@ -29,6 +29,12 @@ class _RenamedFile:
         self._fh = fh
         self.name = name
 
+    def read(self, *args):
+        # Defined here, not only through __getattr__: requests checks
+        #  isinstance(file, SupportsRead), a runtime protocol that ignores
+        #  attributes provided by __getattr__.
+        return self._fh.read(*args)
+
     def __getattr__(self, item):
         return getattr(self._fh, item)
 

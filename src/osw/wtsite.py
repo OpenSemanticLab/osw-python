@@ -1368,7 +1368,7 @@ class WtSite:
         pages = param.pages
         debug = param.debug
 
-        if storage_path and pages is None:
+        if storage_path is None and pages is None:
             raise ValueError(
                 "Error: If 'storage_path' is not given, 'pages' must be given."
             )

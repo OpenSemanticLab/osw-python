@@ -31,6 +31,7 @@ import osw.service.ops
 from osw.service import config, errors
 from osw.service.context import Context, Policy
 from osw.service.errors import OpError
+from osw.service.labels import CliLabelsParam, parse_label_option
 from osw.service.params import json_value
 from osw.service.registry import Operation, bind, iter_operations
 from osw.service.streams import force_utf8
@@ -259,6 +260,14 @@ def _op_params(op: Operation) -> list[inspect.Parameter]:
             p.replace(annotation=str) if p.name == "content" else p for p in params
         ]
 
+    # `labels` is a list of {"text", "lang"} objects on the MCP surface, which
+    # typer cannot build an option from. The CLI takes plain strings, mapped
+    # to that shape in `_run`.
+    params = [
+        p.replace(annotation=CliLabelsParam) if p.name == "labels" else p
+        for p in params
+    ]
+
     return params
 
 
@@ -271,6 +280,9 @@ def _run(op: Operation, typer_ctx: typer.Context, kwargs: dict[str, Any]) -> Non
         content = kwargs.get("content")
         if content_model == "json" and isinstance(content, str):
             kwargs["content"] = json_value(content)
+
+    if kwargs.get("labels") is not None:
+        kwargs["labels"] = [parse_label_option(value) for value in kwargs["labels"]]
 
     verbose = bool(opts.get("verbose"))
     # Without --verbose the source report is held back and written only when

@@ -190,7 +190,7 @@ def test_upload_file_content_uploads_the_decoded_bytes(wf_factory):
     (stream_arg,), put_kwargs = wf.put.call_args
     assert stream_arg.read() == payload
     assert stream_arg.name == "OSWabc.bin"
-    assert put_kwargs == {"overwrite": OverwriteOptions.true}
+    assert put_kwargs == {"overwrite": OverwriteOptions.false}
     assert result == {"title": "File:OSWabc.bin", "url": wf.url}
 
 
@@ -478,7 +478,7 @@ def test_upload_from_dir_uploads_the_file(wf_factory, files_path):
     assert captured == {
         "name": "photo.png",
         "content": b"binarydata",
-        "kwargs": {"overwrite": OverwriteOptions.true},
+        "kwargs": {"overwrite": OverwriteOptions.false},
     }
     assert result["title"] == "File:OSWx.png"
     assert result["file_name"] == "photo.png"
@@ -499,7 +499,7 @@ def test_upload_from_dir_missing_file_is_a_not_found_dict(wf_factory, files_path
 def test_upload_from_dir_oserror_leaks_no_path(monkeypatch, wf_factory, files_path):
     (files_path / "a.bin").write_bytes(b"x")
 
-    def _boom(wf, src, name, overwrite):
+    def _boom(wf, src, name, overwrite, overwrite_meta, labels):
         raise PermissionError(13, "Permission denied", str(files_path / "a.bin"))
 
     monkeypatch.setattr(files_dir, "upload_from_file", _boom)

@@ -2361,17 +2361,14 @@ class WtPage:
             comment = "[bot] update of page content"
         if mode == "action-multislot":
             params = {}
-            changed = False
-            for slot_key in self._slots:
-                if self._slots_changed[slot_key]:
-                    changed = True
-                    self._slots_changed[slot_key] = False
-                    content = self._slots[slot_key]
-                    if self._content_model[slot_key] == "json":
-                        if not isinstance(content, str):
-                            content = json.dumps(content, ensure_ascii=False)
-                    params["slot_" + slot_key] = content
-            if changed:
+            changed_keys = [k for k in self._slots if self._slots_changed[k]]
+            for slot_key in changed_keys:
+                content = self._slots[slot_key]
+                if self._content_model[slot_key] == "json":
+                    if not isinstance(content, str):
+                        content = json.dumps(content, ensure_ascii=False)
+                params["slot_" + slot_key] = content
+            if changed_keys:
                 self.changed = True
                 self.wtSite.mw_site.api(
                     "editslots",
@@ -2381,6 +2378,10 @@ class WtPage:
                     bot=bot_edit,
                     **params,
                 )
+                # Only after the call succeeded: when it raises, the retry in
+                #  edit() must send the slots again.
+                for slot_key in changed_keys:
+                    self._slots_changed[slot_key] = False
                 self.wtSite._clear_cookies()
 
         else:

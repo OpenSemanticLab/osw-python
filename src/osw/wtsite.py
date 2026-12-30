@@ -1283,9 +1283,10 @@ class WtSite:
                                         e.pos,
                                     ) from e
                             return slot_data
-                        elif url_path.endswith(".wikitext"):
-                            slot_data = file_content
-                            return slot_data
+                        # WtPage.dump names slot files after the content model
+                        #  (wikitext, lua for Scribunto, css, javascript, ...),
+                        #  so every suffix other than .json is text content.
+                        return file_content
 
         # Create WtPage objects
         pages = []

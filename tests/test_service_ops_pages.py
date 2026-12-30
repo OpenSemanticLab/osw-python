@@ -907,7 +907,7 @@ def test_export_without_cap_reads_file_without_a_huge_read_size(monkeypatch):
 
 
 def test_source_url_encodes_spaces_and_special_characters():
-    title = "Item:My page/sub \u00e4?#"
+    title = "Item:My page/sub \u00e4?"
     site = FakeSite(SRC).add(title, revid=3, main="text")
     envelope, _info = pages.build_envelope(_ctx(site), title, cap=None)
     target = FakeSite(DST)
@@ -916,7 +916,28 @@ def test_source_url_encodes_spaces_and_special_characters():
         _ctx(target), envelope, overwrite=False, dry_run=False, tool="import_page"
     )
 
-    url = f"https://{SRC}/wiki/Item:My_page/sub_%C3%A4%3F%23"
+    url = f"https://{SRC}/wiki/Item:My_page/sub_%C3%A4%3F"
     assert envelope.source.url == url
     edits = [entry for entry in target.log if entry[0] == "edit"]
     assert edits[0][2] == f"[osw import_page] copied from {url} revision 3"
+
+
+def test_export_refuses_a_title_with_a_fragment():
+    site = _source()
+
+    with pytest.raises(errors.InvalidInput, match=re.escape(f"'{ITEM}'")):
+        pages.build_envelope(_ctx(site), ITEM + "#OSW" + "c" * 32, cap=None)
+
+
+def test_import_refuses_a_page_title_with_a_fragment():
+    site = _source()
+    envelope, _info = pages.build_envelope(_ctx(site), ITEM, cap=None)
+    envelope.pages[-1].name += "#OSW" + "c" * 32
+    target = FakeSite(DST)
+
+    with pytest.raises(errors.InvalidInput, match="#"):
+        pages.apply_envelope(
+            _ctx(target), envelope, overwrite=False, dry_run=False, tool="import_page"
+        )
+
+    assert target.log == []

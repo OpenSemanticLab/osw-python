@@ -182,6 +182,7 @@ def build_envelope(
     sha256 of each binary), ``hint`` (text or ``None``) and ``title``. Turn both
     into the export result with :func:`export_result`.
     """
+    _check_title(title)
     if dependency_depth < 0:
         raise errors.InvalidInput("dependency_depth must not be negative.")
     if max_dependencies < 1:
@@ -565,6 +566,21 @@ def parse_package(ctx: Context, package: str, sha256: str) -> PageTransferEnvelo
         raise errors.InvalidInput(f"The package does not validate: {exc}") from exc
 
 
+def _check_title(title: str) -> None:
+    """Refuse a title with ``#``: MediaWiki titles cannot contain it.
+
+    In OSL, ``Item:OSW...#OSW...`` names a subobject inside the page before
+    the ``#``; the subobject is copied with that page.
+    """
+    if "#" in title:
+        page = title.split("#", 1)[0]
+        raise errors.InvalidInput(
+            f"'{title}' is not a page title: a title cannot contain '#'. "
+            f"The part after '#' is a subobject or section of '{page}'. "
+            f"Copy '{page}' instead."
+        )
+
+
 def _check_envelope(envelope: PageTransferEnvelope) -> dict[str, bytes]:
     """Validate pages, slots and file digests; return the decoded binaries by title."""
     if not envelope.pages:
@@ -572,6 +588,7 @@ def _check_envelope(envelope: PageTransferEnvelope) -> dict[str, bytes]:
     binaries: dict[str, bytes] = {}
     for page in envelope.pages:
         title = _title_of(page)
+        _check_title(title)
         for slot, value in page.slots.items():
             if slot not in SLOTS:
                 raise errors.InvalidSlot(

@@ -11,7 +11,8 @@ from oold.backend.auth import registered_credentials as _registered_credentials
 from osw.auth import CredentialManager
 from osw.controller.file.base import FileController
 from osw.controller.file.remote import RemoteFileController
-from osw.core import OSW, model
+from osw.core import OSW, OverwriteOptions, get_uuid_from_osw_id, model
+from osw.service import errors
 from osw.utils.wiki import get_namespace, get_title
 from osw.wtsite import WtSite
 
@@ -81,6 +82,29 @@ def store_params_for_upload(
     if page_existed:
         return se_params
     return {**se_params, "overwrite": "replace remote"}
+
+
+def _label_key(labels: Any) -> List[Tuple[Optional[str], Optional[str]]]:
+    """Text and language of each label, so labels given as models or as the
+    dicts of a stored jsondata slot compare equal"""
+    key = []
+    for label in labels or []:
+        if isinstance(label, dict):
+            key.append((label.get("text"), label.get("lang") or "en"))
+        else:
+            key.append((label.text, getattr(label, "lang", None) or "en"))
+    return sorted(key, key=lambda item: (item[1] or "", item[0] or ""))
+
+
+def _label_text(key: List[Tuple[Optional[str], Optional[str]]]) -> str:
+    return ", ".join(f"'{text}'" for text, _ in key) or "(none)"
+
+
+def _is_overwrite_false(overwrite: Any) -> bool:
+    """True when overwrite is false or unset: both forbid replacing a page."""
+    return (
+        overwrite is None or overwrite is False or overwrite == OverwriteOptions.false
+    )
 
 
 _sessions: Dict[Tuple[str, str], Tuple[Any, OSW]] = {}
@@ -249,13 +273,24 @@ class WikiFileController(model.WikiFile, RemoteFileController):
 
     def put(self, file: IO, **kwargs: Dict[str, Any]):
         self._ensure_session()
+        # The page's own file name, read before _init() can touch it. For an
+        # existing page this is the name MediaWiki stores the file under.
+        page_title = self.title
+        upload_suffix = None
         # extract file meta information
         if hasattr(file, "name") and file.name is not None:
             name = os.path.basename(file.name)
             suffix = ""
             if "." in name:
                 suffix = "." + name.split(".")[-1]
+            upload_suffix = suffix
             self._init(name, suffix)
+            # put_from() has already replaced the default with the source label,
+            # so a label that still equals the default was never chosen.
+            if kwargs.get("label") is None and self.label == [
+                model.Label(text="Unnamed file")
+            ]:
+                self.label = [model.Label(text=name)]
 
         # file_page = self.osw._site.get_page(
         #   WtSite.GetPageParam(titles=[file_page_name])
@@ -272,11 +307,60 @@ class WikiFileController(model.WikiFile, RemoteFileController):
         }
         for key in ["entities", "namespace"]:
             se_params.pop(key, None)  # avoid duplicated kwargs
+        overwrite_meta = kwargs.pop("overwrite_meta", None)
+        overwrite_false = _is_overwrite_false(kwargs.get("overwrite"))
+        full_title = f"{self.namespace}:{self.title}"
+        page = self.osw.site.get_page(WtSite.GetPageParam(titles=[full_title])).pages[0]
+        page_existed = bool(page.exists)
+        if page_existed and overwrite_false and overwrite_meta is True:
+            raise errors.ValidationError(
+                "overwrite_meta=true contradicts overwrite=false (the default "
+                "when overwrite is not given): replacing the metadata of an "
+                f"existing page needs the file to be replaced too. '{full_title}' "
+                "already exists. Set overwrite=true, or drop overwrite_meta."
+            )
+        if page_existed and overwrite_false:
+            raise errors.ValidationError(
+                f"'{full_title}' already exists and overwrite is false (the "
+                "default). Nothing was uploaded. Set overwrite=true to replace "
+                "the file."
+            )
+        if page_existed and page_title and upload_suffix is not None:
+            page_suffix = "." + page_title.split(".")[-1] if "." in page_title else ""
+            if page_suffix.lower() != upload_suffix.lower():
+                raise errors.ValidationError(
+                    f"The suffix of the file to upload ('{upload_suffix}') "
+                    f"differs from the suffix of the existing page '{full_title}' "
+                    f"('{page_suffix}'). The suffix must match; the comparison "
+                    "ignores case. Nothing was uploaded. Upload a file with the "
+                    "same suffix, or use another page title."
+                )
+        # Only an explicit overwrite_meta=true replaces name and label. Unset
+        # and false keep them; an existing page only gets this far with
+        # overwrite=true.
+        keep_meta = overwrite_meta is not True
+        stored = page.get_slot_content("jsondata") if page_existed else None
+        if isinstance(stored, dict) and stored.get("uuid") is not None:
+            # The page keeps its identity; store_entity refuses another uuid.
+            wf_params["uuid"] = stored["uuid"]
+            if keep_meta:
+                self._keep_stored_meta(stored, wf_params, full_title)
+        else:
+            try:
+                wf_params["uuid"] = get_uuid_from_osw_id(self.title)
+            except ValueError:
+                pass  # not an OSW-ID: keep the generated uuid
+        if page_existed:
+            # Also when metadata is kept: the entity already carries the stored
+            # name and label, so this only writes the values the page lacks.
+            if keep_meta:
+                se_params["overwrite"] = OverwriteOptions.true
+            else:
+                se_params.setdefault("overwrite", OverwriteOptions.true)
         # Upload before storing the entity: MediaWiki offers no transaction
         # across the two writes, so one of them can be left standing. A file
         # page without metadata is visibly incomplete, while metadata without a
         # file looks like a valid entity until someone tries to download it.
-        page_existed = self.osw.mw_site.pages[f"{self.namespace}:{self.title}"].exists
         try:
             result = self.osw.mw_site.upload(
                 file=file,
@@ -295,6 +379,51 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 **store_params_for_upload(se_params, page_existed),
             )
         )
+
+    def _keep_stored_meta(
+        self, stored: Dict[str, Any], wf_params: Dict[str, Any], full_title: str
+    ) -> None:
+        """Make the entity carry the stored name and label, or refuse.
+
+        Raises before anything is uploaded when the name or label this upload
+        would set differs from a stored one. The stored value wins otherwise;
+        a value the page does not have yet is filled in from this upload. A
+        label the caller did not give never conflicts: the stored label stays,
+        or the file name label fills in when the stored one is missing or is
+        the "Unnamed file" placeholder.
+        """
+        new_name = wf_params.get("name", self.name)
+        new_label = wf_params.get("label", self.label)
+        conflicts = []
+        stored_name = stored.get("name")
+        if stored_name is not None:
+            if stored_name != new_name:
+                conflicts.append(f"name: stored '{stored_name}', new '{new_name}'")
+            wf_params["name"] = stored_name
+        stored_label = stored.get("label")
+        label_given = "label" in wf_params
+        default_key = _label_key([model.Label(text="Unnamed file")])
+        if stored_label and not label_given:
+            # No label asked for: the stored one stays, unless it is only the
+            # placeholder, which the file name label replaces.
+            if _label_key(stored_label) != default_key:
+                wf_params["label"] = [model.Label(**label) for label in stored_label]
+        elif stored_label:
+            if _label_key(stored_label) != _label_key(new_label):
+                conflicts.append(
+                    f"label: stored {_label_text(_label_key(stored_label))}, "
+                    f"new {_label_text(_label_key(new_label))}"
+                )
+            wf_params["label"] = [model.Label(**label) for label in stored_label]
+        if conflicts:
+            raise errors.ValidationError(
+                f"'{full_title}' already has different metadata ("
+                + "; ".join(conflicts)
+                + "). Nothing was uploaded. Use overwrite_meta=true (CLI: "
+                "--overwrite-meta) to replace the stored metadata, or pass the "
+                "stored values: name, and the label option (CLI: --label, MCP: "
+                "labels)."
+            )
 
     def put_from(self, other: FileController, **kwargs: Dict[str, Any]):
         # if isinstance(file, LocalFileController) and self.suffix is None:

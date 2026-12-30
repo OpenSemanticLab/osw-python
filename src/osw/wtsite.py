@@ -2649,8 +2649,11 @@ class WtPage:
         """
         page_name, namespace, namespace_const = split_page_title(self.title)
 
-        label = jsondata_label(self._slots.get("jsondata"))
-        if config.page_name_as_filename and label is not None:
+        name_in_json_data = (
+            "jsondata" in self._slots and "name" in self._slots["jsondata"]
+        )
+        label = self._slots["jsondata"]["name"] if name_in_json_data else None
+        if config.page_name_as_filename and name_in_json_data:
             # Use name from jsondata as filename for the dump
             dump_name = label
         else:
@@ -2674,7 +2677,7 @@ class WtPage:
             namespace_const=namespace_const,
             slot_models=content_models,
             folder=namespace if config.namespace_as_folder else None,
-            file_stem=dump_name,
+            file_stem=str(dump_name),
             skip_slot_suffix_for_main=config.skip_slot_suffix_for_main,
             label=label,
             has_file=self.is_file_page(),

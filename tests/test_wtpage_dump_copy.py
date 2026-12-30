@@ -125,6 +125,18 @@ def test_dump_page_name_as_filename_without_name_uses_the_page_name(tmp_path):
     assert result.urlPath == "Item/OSW1.slot_main.wikitext"
 
 
+def test_dump_page_name_as_filename_with_a_none_name_uses_none(tmp_path):
+    mw = FakeMwSite(HOST).add("Item:OSW1", main="m", jsondata={"name": None})
+
+    result, files = _dump(mw, "Item:OSW1", tmp_path, page_name_as_filename=True)
+
+    assert sorted(files) == [
+        "Item/None.slot_jsondata.json",
+        "Item/None.slot_main.wikitext",
+    ]
+    assert result.label is None
+
+
 def test_dump_empty_slots_writes_every_configured_slot(tmp_path):
     mw = FakeMwSite(HOST).add("Item:OSW1", main="m")
 

@@ -1167,6 +1167,9 @@ class WtSite:
         package_bundle: package.PagePackageBundle
         pages: List["WtPage"]
         """A list of WtPage objects."""
+        file_paths: Dict[str, Path] = {}
+        """The local path of the binary of each File page, keyed by the full page
+        title. Holds only pages whose 'fileURLPath' points to an existing file."""
 
         class Config:
             arbitrary_types_allowed = True
@@ -1283,12 +1286,25 @@ class WtSite:
                                         e.pos,
                                     ) from e
                             return slot_data
-                        elif url_path.endswith(".wikitext"):
-                            slot_data = file_content
-                            return slot_data
+                        # WtPage.dump names slot files after the content model
+                        #  (wikitext, lua for Scribunto, css, javascript, ...),
+                        #  so every suffix other than .json is text content.
+                        return file_content
+
+        def find_package_file(
+            parent_dir: List[Union[str, Path]],
+            url_path: str,
+            files_in_storage_path: List[Path],
+        ) -> Optional[Path]:
+            for pdir in parent_dir:
+                file_path = Path(pdir) / url_path
+                if file_path in files_in_storage_path:
+                    return file_path
+            return None
 
         # Create WtPage objects
         pages = []
+        file_paths = {}
         for _package_name, package_dict in packages_json["packages"].items():
             for page in package_dict["pages"]:
                 namespace = package.NAMESPACE_CONST_TO_NAMESPACE_MAPPING[
@@ -1334,9 +1350,25 @@ class WtSite:
                                 slot_key=slot_name,
                                 content=slot_content,
                             )
+                file_url_path = page.get("fileURLPath")
+                if file_url_path:
+                    file_path = find_package_file(
+                        parent_dir=sub_dirs,
+                        url_path=file_url_path,
+                        files_in_storage_path=storage_path_content["files"],
+                    )
+                    if file_path is None:
+                        _logger.warning(
+                            f"File '{file_url_path}' of page '{page_obj.title}' "
+                            f"not found in '{storage_path}'."
+                        )
+                    else:
+                        file_paths[page_obj.title] = file_path
                 pages.append(page_obj)
         return WtSite.ReadPagePackageResult(
-            package_bundle=package.PagePackageBundle(**packages_json), pages=pages
+            package_bundle=package.PagePackageBundle(**packages_json),
+            pages=pages,
+            file_paths=file_paths,
         )
 
     class UploadPagePackageParam(OswBaseModel):
@@ -1347,7 +1379,9 @@ class WtSite:
         If 'storage_path' is not given, 'pages' must be given."""
         pages: Optional[List["WtPage"]] = None
         """A list of WtPage objects.
-        If 'pages' is not given, 'storage_path' must be given."""
+        If 'pages' is not given, 'storage_path' must be given. If 'pages' is
+        given, only the slots are written: file binaries are uploaded only when
+        the pages are read from 'storage_path'."""
         debug: Optional[bool] = False
         """If True, logs debug information."""
 
@@ -1357,7 +1391,8 @@ class WtSite:
     @try_and_renew_token
     def upload_page_package(self, param: UploadPagePackageParam):
         """Uploads a page package to the wiki defined by a list of WtPage objects or
-        a storage path.
+        a storage path. With a storage path, the binary of each File page is
+        uploaded before the slots of that page are written.
 
         Parameters
         ----------
@@ -1368,16 +1403,33 @@ class WtSite:
         pages = param.pages
         debug = param.debug
 
-        if storage_path and pages is None:
+        if storage_path is None and pages is None:
             raise ValueError(
                 "Error: If 'storage_path' is not given, 'pages' must be given."
             )
+        file_paths = {}
         if pages is None:
-            pages = self.read_page_package(
+            read_result = self.read_page_package(
                 WtSite.ReadPagePackageParam(storage_path=storage_path, debug=debug)
-            ).pages
+            )
+            pages = read_result.pages
+            file_paths = read_result.file_paths
         for page in pages:
+            file_path = file_paths.get(page.title)
+            if file_path is not None:
+                self._upload_file_binary(page.title, file_path)
             page.edit()
+
+    def _upload_file_binary(self, title: str, file_path: Path):
+        """Uploads the binary of a File page and raises unless MediaWiki stored it"""
+        # Imported here: osw.controller.file.wiki imports this module
+        from osw.controller.file.wiki import assert_upload_success
+
+        with open(file_path, "rb") as f:
+            result = self.mw_site.upload(
+                file=f, filename=title.split(":", 1)[-1], ignore=True
+            )
+        assert_upload_success(result, title, self.mw_site.host)
 
     @try_and_renew_token
     def get_file_pages(self, limit: int = 1000000) -> List[str]:

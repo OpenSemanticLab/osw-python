@@ -76,3 +76,40 @@ def test_read_page_package_names_malformed_slot_file(tmp_path):
 
     assert str(slot_path) in str(exc_info.value)
     assert exc_info.value.__cause__ is not None
+
+
+@pytest.mark.parametrize(
+    "suffix, content",
+    [
+        ("wikitext", "== Heading =="),
+        ("lua", "return {}"),
+        ("css", "body { color: red; }"),
+        ("javascript", "var x = 1;"),
+        ("text", "plain text"),
+    ],
+)
+def test_read_page_package_reads_text_slot_files_of_any_suffix(
+    tmp_path, suffix, content
+):
+    """#260: slot files other than .json and .wikitext were skipped silently."""
+    packages = _valid_packages_json()
+    pages = packages["packages"]["TestPkg"]["pages"]
+    # One page with content only in main, one with an additional slot.
+    pages[0]["urlPath"] = f"OSW1.{suffix}"
+    pages[0]["name"] = "OSW1"
+    pages[0]["slots"] = {}
+    pages.append({
+        "name": "OSW2",
+        "namespace": "NS_ITEM",
+        "slots": {"footer": {"urlPath": f"OSW2.slot_footer.{suffix}"}},
+    })
+    (tmp_path / "packages.json").write_text(json.dumps(packages), encoding="utf-8")
+    (tmp_path / f"OSW1.{suffix}").write_text(content, encoding="utf-8")
+    (tmp_path / f"OSW2.slot_footer.{suffix}").write_text(content, encoding="utf-8")
+
+    ws = _make_fake_wtsite()
+    result = ws.read_page_package(WtSite.ReadPagePackageParam(storage_path=tmp_path))
+
+    main_page, footer_page = result.pages
+    assert main_page.get_slot_content("main") == content
+    assert footer_page.get_slot_content("footer") == content

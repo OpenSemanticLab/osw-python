@@ -327,6 +327,7 @@ version_toml = ["pyproject.toml:project.version"]
 version_variables = [
     "CITATION.cff:version",
     "src/osw/skills/osl-tasks/SKILL.md:version",
+    "src/osw/skills/osl-page-copy/SKILL.md:version",
     # Claude Code caches an installed plugin under its version string, so a
     # version that never changes keeps plugin users on the skill they first
     # installed.

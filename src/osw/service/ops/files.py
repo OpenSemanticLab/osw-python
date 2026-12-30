@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import hashlib
 from io import BytesIO
 from typing import Optional
 
@@ -28,26 +29,45 @@ from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
 
 
-def read_file_bytes(ctx: Context, title: str) -> tuple[bytes, Optional[str]]:
+def decode_base64_strict(value: str, name: str = "content_base64") -> bytes:
+    """Decode base64 strictly (no line breaks or other stray characters).
+
+    Raises ``InvalidInput`` naming ``name`` when ``value`` is not valid base64.
+    """
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise errors.InvalidInput(f"{name} is not valid base64: {exc}") from exc
+
+
+def read_file_bytes(
+    ctx: Context,
+    title: str,
+    max_bytes: Optional[int] = None,
+    *,
+    unlimited: bool = False,
+) -> tuple[bytes, Optional[str]]:
     """Read a wiki file's bytes and Content-Type, capped by ``max_file_bytes``.
 
     Not an operation: the MCP adapter serves it as the ``osw-file://{title}``
     resource. Reads at most ``max_file_bytes`` plus one, so an oversized file
-    is never pulled fully into memory.
+    is never pulled fully into memory. ``max_bytes`` replaces the setting for
+    callers with another limit. ``unlimited=True`` reads the whole file with
+    no limit (CLI callers only).
     """
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
 
-    cap = ctx.settings.max_file_bytes
+    cap = ctx.settings.max_file_bytes if max_bytes is None else max_bytes
     wf = _file_controller(ctx, title, page)
     stream = wf.get()
     try:
-        raw = stream.read(cap + 1)
+        raw = stream.read() if unlimited else stream.read(cap + 1)
         content_type = stream.headers.get("Content-Type")
     finally:
         stream.close()
-    if len(raw) > cap:
+    if not unlimited and len(raw) > cap:
         raise errors.TooLarge(
             f"File '{title}' is larger than the limit of {cap} bytes "
             "(OSW_MAX_FILE_BYTES). Raise the limit, or use the "
@@ -169,6 +189,31 @@ def read_file_text(
 
 @operation(
     group="file",
+    surfaces=frozenset({"mcp"}),
+    read_only_hint=True,
+    idempotent_hint=True,
+)
+def download_file_content(ctx: Context, title: str) -> dict:
+    """Read a wiki file's binary content, returned as base64 in the result.
+
+    ``title`` is a full ``File:`` page title. Returns the title, the base64
+    content (no line breaks), the size in bytes, the sha256 hex digest and the
+    media type. The size is limited by OSW_MAX_FILE_BYTES. For a larger file
+    use download_file_to_dir (when OSW_FILES_DIR is configured) or
+    `osw file download`.
+    """
+    raw, media_type = read_file_bytes(ctx, title)
+    return {
+        "title": title,
+        "content_base64": base64.b64encode(raw).decode("ascii"),
+        "size": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "media_type": media_type,
+    }
+
+
+@operation(
+    group="file",
     cli_name="write",
     writes=True,
     destructive_hint=False,
@@ -251,10 +296,7 @@ def upload_file_content(
             "the limit, or use upload_file_from_dir when OSW_FILES_DIR is "
             "configured."
         )
-    try:
-        data = base64.b64decode(content_base64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise errors.InvalidInput(f"content_base64 is not valid base64: {exc}") from exc
+    data = decode_base64_strict(content_base64)
     if len(data) > cap:
         raise errors.TooLarge(
             f"The decoded content is {len(data)} bytes, larger than the limit "

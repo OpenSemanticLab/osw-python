@@ -9,6 +9,7 @@ two other files that carry a copy of the osw version.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -31,6 +32,8 @@ SKILL_MD_PATH = (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 SKILL_VERSION_ENTRY = "src/osw/skills/osl-tasks/SKILL.md:version"
+PAGE_COPY_VERSION_ENTRY = "src/osw/skills/osl-page-copy/SKILL.md:version"
+PAGE_COPY_SKILL_MD_PATH = SKILL_MD_PATH.parent.parent / "osl-page-copy" / "SKILL.md"
 PLUGIN_VERSION_ENTRY = ".claude-plugin/plugin.json:version"
 CITATION_VERSION_ENTRY = "CITATION.cff:version"
 
@@ -111,6 +114,7 @@ def test_stamped_files_are_registered_for_the_release_version_bump():
     variables = _pyproject()["tool"]["semantic_release"]["version_variables"]
 
     assert SKILL_VERSION_ENTRY in variables
+    assert PAGE_COPY_VERSION_ENTRY in variables
     assert PLUGIN_VERSION_ENTRY in variables
     assert CITATION_VERSION_ENTRY in variables
 
@@ -119,12 +123,13 @@ def test_stamped_files_are_registered_for_the_release_version_bump():
     ("entry", "changed_line"),
     [
         (SKILL_VERSION_ENTRY, '  version: "99.99.99"'),
+        (PAGE_COPY_VERSION_ENTRY, '  version: "99.99.99"'),
         (PLUGIN_VERSION_ENTRY, '  "version": "99.99.99",'),
         # CITATION.cff also holds 'cff-version', which the pattern's negative
         # lookbehind must keep out of the replacement.
         (CITATION_VERSION_ENTRY, "version: 99.99.99"),
     ],
-    ids=["skill", "plugin", "citation"],
+    ids=["skill", "page-copy-skill", "plugin", "citation"],
 )
 def test_release_bump_rewrites_only_the_version_line(entry, changed_line, monkeypatch):
     """python-semantic-release rewrites every match of its pattern in the file.
@@ -152,3 +157,39 @@ def test_release_bump_rewrites_only_the_version_line(entry, changed_line, monkey
     assert len(after) == len(before)
     changed = [new for old, new in zip(before, after) if old != new]
     assert changed == [changed_line]
+
+
+def test_page_copy_skill_installs_and_has_matching_front_matter(tmp_path):
+    result = ops.install_skill(_ctx(), name="osl-page-copy", target_dir=str(tmp_path))
+
+    assert result["files"] == ["SKILL.md"]
+    installed = tmp_path / "osl-page-copy" / "SKILL.md"
+    assert installed.read_text(encoding="utf-8") == PAGE_COPY_SKILL_MD_PATH.read_text(
+        encoding="utf-8"
+    )
+    head = installed.read_text(encoding="utf-8").split("---")[1]
+    assert "name: osl-page-copy" in head
+    assert "description: Use when" in head
+    assert re.search(r'^  version: "\d+\.\d+\.\d+"$', head, re.MULTILINE)
+
+
+def test_page_copy_skill_contains_the_import_guidance_text():
+    from osw.service.ops.pages import PAGE_PACKAGE_GUIDANCE
+
+    text = PAGE_COPY_SKILL_MD_PATH.read_text(encoding="utf-8")
+
+    assert PAGE_PACKAGE_GUIDANCE in text
+    # the statuses the import result can contain are all explained
+    for word in (
+        "created",
+        "missing",
+        "exists_identical",
+        "exists_differs",
+        "exists_unchecked",
+        "osw page copy",
+        "save-package",
+        "get_ledger",
+        "[osw import_page] copied from",
+    ):
+        assert word in text
+    assert "\u2013" not in text and "\u2014" not in text

@@ -49,10 +49,14 @@ target server has `import_page`.
 
 The package is a base64 string. Pass it on without decoding or reading it.
 
-When the MCP servers run behind a router that offers the relay tool
-`osl_relay`, use the rule `copy_page`. The router moves the package from the
-source to the target without returning it to you. A copy is two calls with the
-same arguments: first without `dry_run` in `target_args` (the default is true),
+When the MCP servers run behind a router that offers a relay tool, use that
+tool instead of calling the two tools yourself. The router configuration sets
+the name of the relay tool and the names of its rules. Use the rule that
+calls `export_page` on the source and `import_page` on the target. The `rule`
+argument of the relay tool lists the rule names; if no name shows which rule
+that is, ask the user. The router moves the package from the source to
+the target without returning it to you. A copy is two calls with the same
+arguments: first without `dry_run` in `target_args` (the default is true),
 then with `dry_run: false` in `target_args`. The first call is the dry run.
 
 ## The result of a dry run and of a write

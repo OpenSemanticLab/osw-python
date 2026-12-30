@@ -5,6 +5,7 @@ caching OpenSemanticLab specific features are located in osw.core.OSW
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import urllib
@@ -191,6 +192,55 @@ def new_package_page(
         file_path = prefix + name
         package_page.fileURLPath = file_path
     return package_page, slot_paths, file_path
+
+
+class SlotsIgnoredError(RuntimeError):
+    """The wiki saved an edit but ignored some of its slots.
+
+    MediaWiki ignores an ``editslots`` parameter ``slot_<role>`` for a role it
+    does not have and only warns about it. The other slots of the edit are
+    saved.
+    """
+
+    def __init__(self, title: str, ignored: List[str], written: List[str]):
+        self.title = title
+        self.ignored = ignored
+        """The slots the wiki ignored."""
+        self.written = written
+        """The slots the wiki saved."""
+        super().__init__(
+            f"The wiki saved '{title}' without the slot(s) {', '.join(ignored)}: "
+            "it has no such slot role."
+        )
+
+
+_UNRECOGNIZED_PARAMS = re.compile(r"Unrecognized parameters?: ([^.]+)\.")
+
+
+def _ignored_slots(response) -> List[str]:
+    """The slots named in 'Unrecognized parameter' warnings of an API response."""
+    texts = []
+
+    def collect(value):
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    if isinstance(response, dict):
+        collect(response.get("warnings"))
+    ignored = []
+    for text in texts:
+        for match in _UNRECOGNIZED_PARAMS.finditer(text):
+            for name in match.group(1).split(","):
+                name = name.strip()
+                if name.startswith("slot_"):
+                    ignored.append(name[len("slot_") :])
+    return ignored
 
 
 def _combine_into(update: dict, combined: dict) -> None:
@@ -2318,6 +2368,9 @@ class WtPage:
 
         Raises
         ------
+        SlotsIgnoredError
+            if the wiki saved the edit but ignored slots it has no role for. The
+            edit is not retried.
         RuntimeError
             if the edit still fails after ``max_retry`` attempts. The last
             underlying exception is chained via ``__cause__``. Previously this
@@ -2328,6 +2381,9 @@ class WtPage:
         for attempt in range(max_retry):
             try:
                 return self._edit(comment, mode, bot_edit)
+            except SlotsIgnoredError:
+                # The edit was saved; a retry would give the same result.
+                raise
             except Exception as e:
                 last_exc = e
                 _logger.warning(
@@ -2370,7 +2426,7 @@ class WtPage:
                 params["slot_" + slot_key] = content
             if changed_keys:
                 self.changed = True
-                self.wtSite.mw_site.api(
+                response = self.wtSite.mw_site.api(
                     "editslots",
                     token=self.wtSite.mw_site.get_token("csrf"),
                     title=self.title,
@@ -2383,6 +2439,10 @@ class WtPage:
                 for slot_key in changed_keys:
                     self._slots_changed[slot_key] = False
                 self.wtSite._clear_cookies()
+                ignored = _ignored_slots(response)
+                if ignored:
+                    written = [k for k in changed_keys if k not in ignored]
+                    raise SlotsIgnoredError(self.title, ignored, written)
 
         else:
             changed = False

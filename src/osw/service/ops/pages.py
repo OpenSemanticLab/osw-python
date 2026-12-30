@@ -48,6 +48,7 @@ from osw.service.ops.files_dir import _access_error, _files_root
 from osw.service.registry import operation
 from osw.wtsite import (
     SLOTS,
+    SlotsIgnoredError,
     WtSite,
     jsondata_label,
     new_package_page,
@@ -757,7 +758,10 @@ def apply_envelope(
         except Exception as exc:
             entry["action"] = "failed"
             entry["error"] = str(exc)
-            if uploaded:
+            if isinstance(exc, SlotsIgnoredError) and exc.written:
+                # the wiki saved the page without the ignored slots
+                _record(ctx, tool, title, existed, package_page, slots=exc.written)
+            elif uploaded:
                 # the file changed even though the edit did not
                 _record(ctx, tool, title, existed, package_page, slots=[])
             break

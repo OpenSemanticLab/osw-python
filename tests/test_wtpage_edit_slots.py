@@ -3,9 +3,10 @@
 import threading
 
 import mwclient.errors
+import pytest
 
 import osw.wtsite as wtsite_module
-from osw.wtsite import WtPage, WtSite
+from osw.wtsite import SlotsIgnoredError, WtPage, WtSite, _ignored_slots
 
 
 class _FakeMwSite:
@@ -64,3 +65,27 @@ def test_edit_marks_slots_unchanged_after_success(monkeypatch):
 
     assert mw.calls == [("editslots", ["slot_footer", "slot_main"])]
 
+
+def test_edit_raises_when_the_wiki_ignores_a_slot(monkeypatch):
+    """A wiki without the role answers success with a warning, see #263."""
+    response = {
+        "warnings": {"main": {"*": "Unrecognized parameter: slot_footer."}},
+        "editslots": {"result": "success"},
+    }
+    mw, page = _make_page([response], monkeypatch)
+
+    with pytest.raises(SlotsIgnoredError) as excinfo:
+        page.edit()
+
+    assert excinfo.value.ignored == ["footer"]
+    assert excinfo.value.written == ["main"]
+    assert len(mw.calls) == 1  # saved once, not retried
+
+
+def test_ignored_slots_reads_several_parameters():
+    response = {
+        "warnings": {"main": {"*": "Unrecognized parameters: slot_a, x, slot_b."}}
+    }
+
+    assert _ignored_slots(response) == ["a", "b"]
+    assert _ignored_slots({"editslots": {"result": "success"}}) == []

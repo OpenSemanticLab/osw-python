@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 from osw.service import errors
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
-from osw.wtsite import SLOTS
+from osw.wtsite import SLOTS, WtPage
 
 SRC = "a.example.invalid"
 DST = "b.example.invalid"
@@ -65,6 +65,11 @@ class FakePage:
         for key in changed:
             stored[key] = copy.deepcopy(self._slots[key])
         self.site.revids.setdefault(self.title, 1)
+
+    # the shared slot code of WtPage, which only needs the members above
+    diff_slots = WtPage.diff_slots
+    write_slots = WtPage.write_slots
+    to_package_page = WtPage.to_package_page
 
     def find_file_page_refs_in_slots(self, slots=None):
         text = " ".join(str(v) for v in self._slots.values())

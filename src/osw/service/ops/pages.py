@@ -33,11 +33,9 @@ from osw.controller.file.wiki import assert_upload_success, reraise_upload_error
 from osw.controller.page_package import get_required_pages_from_content
 from osw.model.page_package import (
     NAMESPACE_CONST_TO_NAMESPACE_MAPPING,
-    NAMESPACE_TO_NAMESPACE_CONST_MAPPING,
     PagePackage,
     PagePackageBundle,
     PagePackagePage,
-    PagePackagePageSlot,
     PageTransferDependency,
     PageTransferEnvelope,
     PageTransferSource,
@@ -48,7 +46,14 @@ from osw.service.names import resolve_bare_name
 from osw.service.ops.files import decode_base64_strict, read_file_bytes
 from osw.service.ops.files_dir import _access_error, _files_root
 from osw.service.registry import operation
-from osw.wtsite import SLOTS, WtSite, slot_file_name, slot_file_text
+from osw.wtsite import (
+    SLOTS,
+    WtSite,
+    jsondata_label,
+    new_package_page,
+    slot_file_text,
+    split_page_title,
+)
 
 # Prefix of every edit and upload summary written by an import.
 SUMMARY_PREFIX = "[osw import_page]"
@@ -100,20 +105,6 @@ def _source_domain(ctx: Context) -> str:
     return ctx.settings.domain or "<SOURCE_DOMAIN>"
 
 
-def _split_title(title: str) -> tuple[str, str]:
-    """Return ``(name, namespace constant)`` of a full page title.
-
-    A prefix that is not a known namespace stays part of the name in NS_MAIN, so
-    every title survives the round trip unchanged.
-    """
-    if ":" in title:
-        prefix, name = title.split(":", 1)
-        const = NAMESPACE_TO_NAMESPACE_CONST_MAPPING.get(prefix)
-        if const is not None:
-            return name, const
-    return title, "NS_MAIN"
-
-
 def _title_of(page: PagePackagePage) -> str:
     """The full title of a package page. Raises ``InvalidInput`` for an unknown namespace."""
     namespace = NAMESPACE_CONST_TO_NAMESPACE_MAPPING.get(page.namespace)
@@ -125,13 +116,13 @@ def _title_of(page: PagePackagePage) -> str:
 
 
 def _namespace_name(title: str) -> Optional[str]:
-    _name, const = _split_title(title)
+    _name, _prefix, const = split_page_title(title, unknown_namespace_in_main=True)
     namespace = NAMESPACE_CONST_TO_NAMESPACE_MAPPING[const]
     return None if namespace == "Main" else namespace
 
 
 def _is_file_title(title: str) -> bool:
-    return _split_title(title)[1] == "NS_FILE"
+    return split_page_title(title, unknown_namespace_in_main=True)[2] == "NS_FILE"
 
 
 def _envelope_bytes(envelope: PageTransferEnvelope) -> bytes:
@@ -264,16 +255,9 @@ def build_envelope(
     revision_ids: dict[str, int] = {}
     for page_title in order:
         page = get(page_title)
-        name, namespace = _split_title(page_title)
-        slots = {}
-        for slot in page._slots:
-            content = page.get_slot_content(slot)
-            if content is None:
-                continue
-            slots[slot] = PagePackagePageSlot(
-                content=content, content_model=page.get_slot_content_model(slot)
-            )
-        package_page = PagePackagePage(name=name, namespace=namespace, slots=slots)
+        package_page = page.to_package_page(
+            unknown_namespace_in_main=True, include_label=False
+        )
         if _is_file_title(page_title):
             try:
                 raw, mime = (
@@ -375,9 +359,16 @@ def export_page(
 PACKAGES_FILE = "packages.json"
 
 
-def _package_layout(envelope: PageTransferEnvelope) -> list[tuple[Path, str, bytes]]:
-    """``(relative path, kind, bytes)`` of every file of the package directory."""
+def _package_layout(
+    envelope: PageTransferEnvelope,
+) -> tuple[list[tuple[Path, str, bytes]], list[PagePackagePage]]:
+    """The package directory of an envelope.
+
+    Returns ``(files, entries)``: ``(relative path, kind, bytes)`` of every file and
+    the ``PagePackagePage`` of each page that lists its files by URL path.
+    """
     files: list[tuple[Path, str, bytes]] = []
+    entries: list[PagePackagePage] = []
     for page in envelope.pages:
         folder = NAMESPACE_CONST_TO_NAMESPACE_MAPPING.get(page.namespace)
         if folder is None:
@@ -385,17 +376,34 @@ def _package_layout(envelope: PageTransferEnvelope) -> list[tuple[Path, str, byt
                 f"Package page '{page.name}' has an unknown namespace "
                 f"{page.namespace!r}."
             )
+        entry, slot_paths, file_path = new_package_page(
+            page.name,
+            page.namespace,
+            {
+                slot: value.content_model or SLOTS[slot]["content_model"]
+                for slot, value in page.slots.items()
+            },
+            folder=folder,
+            label=jsondata_label(
+                page.slots["jsondata"].content if "jsondata" in page.slots else None,
+                str_only=True,
+            ),
+            has_file=page.file_content_base64 is not None,
+        )
         for slot, value in page.slots.items():
-            model = value.content_model or SLOTS[slot]["content_model"]
-            name = slot_file_name(page.name, slot, model)
             text = slot_file_text(value.content)
-            files.append((Path(folder, *name.split("/")), "slot", text.encode("utf-8")))
+            files.append((
+                Path(*slot_paths[slot].split("/")),
+                "slot",
+                text.encode("utf-8"),
+            ))
         if page.file_content_base64 is not None:
             raw = decode_base64_strict(
                 page.file_content_base64, f"file_content_base64 of '{page.name}'"
             )
-            files.append((Path(folder, *page.name.split("/")), "file", raw))
-    return files
+            files.append((Path(*file_path.split("/")), "file", raw))
+        entries.append(entry)
+    return files, entries
 
 
 def write_package_dir(
@@ -410,29 +418,8 @@ def write_package_dir(
     existing file unless ``overwrite`` is true, and checks that before writing
     anything. Returns the relative paths written; never an absolute path.
     """
-    layout = _package_layout(envelope)
+    layout, package_pages = _package_layout(envelope)
     target.mkdir(parents=True, exist_ok=True)
-    package_pages: list[PagePackagePage] = []
-    for page in envelope.pages:
-        folder = NAMESPACE_CONST_TO_NAMESPACE_MAPPING[page.namespace]
-        entry = PagePackagePage(name=page.name, namespace=page.namespace, slots={})
-        jsondata = page.slots.get("jsondata")
-        if jsondata is not None and isinstance(jsondata.content, dict):
-            label = jsondata.content.get("name")
-            if isinstance(label, str):
-                entry.label = label
-        for slot, value in page.slots.items():
-            model = value.content_model or SLOTS[slot]["content_model"]
-            url_path = urllib.parse.quote(
-                f"{folder}/{slot_file_name(page.name, slot, model)}"
-            )
-            if slot == "main":
-                entry.urlPath = url_path
-            else:
-                entry.slots[slot] = PagePackagePageSlot(urlPath=url_path)
-        if page.file_content_base64 is not None:
-            entry.fileURLPath = f"{folder}/{page.name}"
-        package_pages.append(entry)
 
     requested = _title_of(envelope.pages[-1])
     global_id = "page-copy." + re.sub(r"[^A-Za-z0-9._-]", "_", requested)
@@ -634,22 +621,9 @@ def _strip_copied_from(content: Any) -> Any:
     return content
 
 
-def _differing_slots(target, page: PagePackagePage, exists: bool) -> list[str]:
-    """Names of the package slots whose content is not on ``target``."""
-    if not exists:
-        return list(page.slots)
-    differs = []
-    for name, slot in page.slots.items():
-        if name not in target._slots:
-            differs.append(name)
-            continue
-        current = target.get_slot_content(name)
-        new = slot.content
-        if name == "jsondata":
-            current, new = _strip_copied_from(current), _strip_copied_from(new)
-        if current != new:
-            differs.append(name)
-    return differs
+def _without_copied_from(slot: str, content: Any) -> Any:
+    """The content of a slot for a comparison: jsondata without ``copied_from``."""
+    return _strip_copied_from(content) if slot == "jsondata" else content
 
 
 def _file_differs(ctx: Context, title: str, digest: str) -> bool:
@@ -723,7 +697,14 @@ def apply_envelope(
         try:
             target = _get_page(site, title)
             existed = bool(target.exists)
-            differs = _differing_slots(target, package_page, existed)
+            differs = (
+                target.diff_slots(
+                    {name: slot.content for name, slot in package_page.slots.items()},
+                    normalize=_without_copied_from,
+                )
+                if existed
+                else list(package_page.slots)
+            )
             file_differs = title in binaries and (
                 not existed or _file_differs(ctx, title, entry["file_sha256"])
             )
@@ -750,6 +731,7 @@ def apply_envelope(
                     uploaded = True
                 if declared is None:
                     declared = _copied_from_declared(site, warnings)
+                contents: dict[str, Any] = {}
                 for name, slot in package_page.slots.items():
                     content = slot.content
                     if name == "jsondata" and declared and isinstance(content, dict):
@@ -759,12 +741,15 @@ def apply_envelope(
                             "revision_id": revision,
                             "copied_at": copied_at,
                         }
-                    if name not in target._slots:
-                        target.create_slot(
-                            name, slot.content_model or SLOTS[name]["content_model"]
-                        )
-                    target.set_slot_content(name, content)
-                target.edit(comment=summary)
+                    contents[name] = content
+                target.write_slots(
+                    contents,
+                    summary,
+                    content_models={
+                        name: slot.content_model
+                        for name, slot in package_page.slots.items()
+                    },
+                )
                 _record(ctx, tool, title, existed, package_page)
                 if role == "dependency":
                     status[title] = "created"

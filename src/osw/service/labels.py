@@ -14,7 +14,7 @@ from typing import Annotated, Any, List, Optional
 import typer
 from pydantic import BaseModel
 
-from osw.core import model
+import osw.model.entity as model_entity
 from osw.service import errors
 
 DEFAULT_LANG = "en"
@@ -63,7 +63,7 @@ CliLabelsParam = Annotated[
 :func:`parse_label_option` before the operation runs."""
 
 
-def build_labels(labels: Optional[List[Any]]) -> Optional[List[model.Label]]:
+def build_labels(labels: Optional[List[Any]]) -> Optional[List[model_entity.Label]]:
     """Validate ``labels`` and return them as label models.
 
     Raises :class:`~osw.service.errors.ValidationError` for an empty text, a
@@ -72,7 +72,7 @@ def build_labels(labels: Optional[List[Any]]) -> Optional[List[model.Label]]:
     """
     if not labels:
         return None
-    result: List[model.Label] = []
+    result: List[model_entity.Label] = []
     seen = set()
     for item in labels:
         if isinstance(item, dict):
@@ -92,11 +92,11 @@ def build_labels(labels: Optional[List[Any]]) -> Optional[List[model.Label]]:
                 "each language once."
             )
         seen.add(lang)
-        supported = [code.value for code in model.LangCode]
+        supported = [code.value for code in model_entity.LangCode]
         if lang not in supported:
             raise errors.ValidationError(
                 f"The label language '{lang}' is not supported by the wiki "
                 f"label model. Supported: {', '.join(supported)}."
             )
-        result.append(model.Label(text=text, lang=lang))
+        result.append(model_entity.Label(text=text, lang=lang))
     return result

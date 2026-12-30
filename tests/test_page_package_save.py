@@ -170,3 +170,37 @@ def test_save_page_package_file_name_collision_with_a_file(tmp_path):
     (tmp_path / "pkg").write_text("x", encoding="utf-8")
     with pytest.raises(errors.InvalidInput):
         pages.save_page_package(_dir_ctx(tmp_path), ITEM, "pkg")
+
+
+def test_writer_files_match_what_wtpage_dump_writes(tmp_path):
+    """The directory writer and WtPage.dump name and fill slot files alike."""
+    from osw.wtsite import WtPage
+
+    site = make_source()
+    page = WtPage(wtSite=site, title=ITEM, do_init=False)
+    page.exists = True
+    page._slots = {
+        "main": "== Item ==",
+        "jsondata": {"uuid": "a" * 32, "image": FILE, "n": None, "empty": []},
+        "jsonschema": {"title": "t"},
+    }
+    page._content_model = {
+        "main": "wikitext",
+        "jsondata": "json",
+        "jsonschema": "json",
+    }
+    dumped = tmp_path / "dump"
+    page.dump(WtPage.PageDumpConfig(target_dir=dumped))
+
+    saved = tmp_path / "saved"
+    pages.write_package_dir(_envelope(), saved)
+
+    def files(root):
+        return {
+            p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+            for p in (root / "Item").rglob("*")
+            if p.is_file()
+        }
+
+    assert files(saved) == files(dumped)
+    assert len(files(saved)) == 3

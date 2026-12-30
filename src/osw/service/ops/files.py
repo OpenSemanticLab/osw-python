@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import hashlib
 from io import BytesIO
 from typing import Optional
 
@@ -177,6 +178,31 @@ def read_file_text(
         "content": content,
         "encoding": encoding,
         "truncated": truncated,
+    }
+
+
+@operation(
+    group="file",
+    surfaces=frozenset({"mcp"}),
+    read_only_hint=True,
+    idempotent_hint=True,
+)
+def download_file_content(ctx: Context, title: str) -> dict:
+    """Read a wiki file's binary content, returned as base64 in the result.
+
+    ``title`` is a full ``File:`` page title. Returns the title, the base64
+    content (no line breaks), the size in bytes, the sha256 hex digest and the
+    media type. The size is limited by OSW_MAX_FILE_BYTES. For a larger file
+    use download_file_to_dir (when OSW_FILES_DIR is configured) or
+    `osw file download`.
+    """
+    raw, media_type = read_file_bytes(ctx, title)
+    return {
+        "title": title,
+        "content_base64": base64.b64encode(raw).decode("ascii"),
+        "size": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "media_type": media_type,
     }
 
 

@@ -312,3 +312,75 @@ def test_read_file_text_without_jsondata_uses_the_title(monkeypatch):
     assert result["content"] == "hello"
     assert built[-1].title == "OSWabc.txt"
     assert built[-1].name is None
+
+
+# -- download_file_content --------------------------------------------------------
+def test_download_file_content_roundtrip(wf_factory):
+    import base64
+    import hashlib
+
+    ctx = _ctx()
+    _set_page_exists(ctx, True)
+    data = bytes(range(256)) * 3
+    stream = MagicMock()
+    stream.read.return_value = data
+    stream.headers = {"Content-Type": "image/png"}
+    wf_factory.set_stream(stream)
+
+    result = files.download_file_content(ctx, "File:OSWabc.png")
+
+    assert result == {
+        "title": "File:OSWabc.png",
+        "content_base64": base64.b64encode(data).decode("ascii"),
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "media_type": "image/png",
+    }
+    assert base64.b64decode(result["content_base64"], validate=True) == data
+    stream.read.assert_called_once_with(ctx.settings.max_file_bytes + 1)
+    stream.close.assert_called_once()
+
+
+def test_download_file_content_media_type_none_without_header(wf_factory):
+    ctx = _ctx()
+    _set_page_exists(ctx, True)
+    stream = MagicMock()
+    stream.read.return_value = b"abc"
+    stream.headers = {}
+    wf_factory.set_stream(stream)
+
+    assert files.download_file_content(ctx, "File:OSWabc.bin")["media_type"] is None
+
+
+def test_download_file_content_over_cap_is_too_large(wf_factory):
+    ctx = Context(
+        Settings(
+            domain="wiki.example.org", username="u", password="p", max_file_bytes=4
+        ),
+        Policy(),
+        osw=MagicMock(),
+        ledger=MagicMock(),
+    )
+    _set_page_exists(ctx, True)
+    stream = MagicMock()
+    stream.read.return_value = b"12345"  # cap + 1
+    stream.headers = {}
+    wf_factory.set_stream(stream)
+
+    with pytest.raises(errors.TooLarge):
+        files.download_file_content(ctx, "File:OSWabc.bin")
+    stream.close.assert_called_once()
+
+
+def test_download_file_content_missing_is_not_found(wf_factory):
+    ctx = _ctx()
+    _set_page_exists(ctx, False)
+
+    with pytest.raises(errors.NotFound):
+        files.download_file_content(ctx, "File:nope.png")
+
+
+def test_download_file_content_registration():
+    op = REGISTRY["download_file_content"]
+    assert op.surfaces == frozenset({"mcp"})
+    assert op.read_only_hint is True and op.writes is False

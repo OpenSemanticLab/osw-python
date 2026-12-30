@@ -278,11 +278,13 @@ host path.
 
   `upload_file_from_dir` reads the file name to find the target page. A name of
   the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and
-  stores `<name>` as the name of the file. A name of the form
-  `<OSW-ID><suffixes>` goes to the page of that OSW-ID, which is created when it
-  does not exist yet, with the file name as its name. Any other name creates a
-  new page with a new OSW-ID. The parameters `title` and `name` override what
-  the file name gives.
+  stores `<name>` as the name of the file. The default label is
+  `<name><suffixes>`, for example `My_textfile.txt`. A name of the form
+  `<OSW-ID><suffixes>` goes to the page of that OSW-ID. A missing page is
+  created with the file name as its name. An existing page keeps its stored
+  name and label, so a file downloaded with `filename_mode=osw_id` uploads back
+  with `overwrite=true` alone. Any other name creates a new page with a new
+  OSW-ID. The parameters `title` and `name` override what the file name gives.
 
   The stored name is the file name without its last extension, for example photo.png is stored as photo.
 

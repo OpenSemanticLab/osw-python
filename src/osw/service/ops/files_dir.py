@@ -205,7 +205,8 @@ def upload_file_from_dir(
     ``title`` is an optional full ``File:`` page title. Without it the file
     name decides the page: ``<name>_<OSW-ID><suffixes>`` goes to the page of
     that OSW-ID and stores ``<name>``; ``<OSW-ID><suffixes>`` goes to the page
-    of that OSW-ID (created when it does not exist, named after ``file_name``);
+    of that OSW-ID (created when it does not exist, named after ``file_name``;
+    an existing page keeps its stored name);
     any other name creates a page with a new OSW-ID. ``name`` sets the stored
     name and wins over the file name. Use this for large files; for small binary content a
     client already holds, upload_file_content is simpler. Records the page in
@@ -228,7 +229,13 @@ def upload_file_from_dir(
         raise errors.NotFound(
             f"File '{file_name}' does not exist in the files directory."
         )
-    plan = plan_upload(src.name, title, name, lambda full: page_exists(ctx.osw, full))
+    plan = plan_upload(
+        src.name,
+        title,
+        name,
+        lambda full: page_exists(ctx.osw, full),
+        lambda full: stored_name(ctx.osw, full),
+    )
     wf = WikiFileController(osw=ctx.osw, **plan.controller_kwargs)
     try:
         upload_from_file(

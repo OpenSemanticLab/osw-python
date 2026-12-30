@@ -144,7 +144,8 @@ def upload_file(
     optional full ``File:`` page title. Without it the file name decides the
     page: ``<name>_<OSW-ID><suffixes>`` goes to the page of that OSW-ID and
     stores ``<name>``; ``<OSW-ID><suffixes>`` goes to the page of that OSW-ID
-    (created when it does not exist, named after the file); any other name
+    (created when it does not exist, named after the file; an existing
+    page keeps its stored name); any other name
     creates a page with a new OSW-ID. ``name`` sets the stored name and wins
     over the file name. On an existing page, the upload is refused unless
     ``overwrite`` is true (default false). ``overwrite_meta`` (default false)
@@ -160,7 +161,11 @@ def upload_file(
         raise errors.NotFound(f"Local file '{source_path}' does not exist.")
 
     plan = plan_upload(
-        src.name, target_title, name, lambda full: page_exists(ctx.osw, full)
+        src.name,
+        target_title,
+        name,
+        lambda full: page_exists(ctx.osw, full),
+        lambda full: stored_name(ctx.osw, full),
     )
     wf = WikiFileController(osw=ctx.osw, **plan.controller_kwargs)
     upload_from_file(wf, src, plan.upload_name, overwrite, overwrite_meta, label_models)

@@ -136,6 +136,7 @@ def plan_upload(
     title: Optional[str],
     name: Optional[str],
     page_exists: Callable[[str], bool],
+    stored_name: Optional[Callable[[str], Optional[str]]] = None,
 ) -> UploadPlan:
     """Decides the target page and the stored name of an upload
 
@@ -149,31 +150,54 @@ def plan_upload(
         an explicit name, which wins over the file name
     page_exists
         takes a full page title and tells whether the page exists. Only called
-        for a file name that is an OSW-ID alone.
+        for a file name that is an OSW-ID alone, and with an explicit title
+        only if that title is the file name.
+    stored_name
+        takes a full page title and returns the name stored on that page, None
+        if there is none. Only called for an existing page and a file name that
+        is an OSW-ID alone, which carries no name: the upload then keeps the
+        stored name instead of storing the OSW-ID as the name.
 
     Returns
     -------
         the plan, see UploadPlan
     """
     parsed = parse_upload_file_name(file_name)
-    if title:
-        kwargs: Dict[str, Any] = {
-            "title": title_from_full_title(title),
-            "namespace": "File",
-        }
-        if name is None and parsed is not None and parsed.name is not None:
-            kwargs["name"] = parsed.name
-        return UploadPlan(kwargs, name)
     if parsed is None:
+        if title:
+            return UploadPlan(
+                {"title": title_from_full_title(title), "namespace": "File"}, name
+            )
         return UploadPlan({}, name)
-    kwargs = {"title": parsed.osw_id_fn, "namespace": "File"}
+    page_title = title_from_full_title(title) if title else parsed.osw_id_fn
+    kwargs: Dict[str, Any] = {"title": page_title, "namespace": "File"}
     if parsed.name is not None:
-        # name and OSW-ID: the page is the one the OSW-ID names, named as given
-        kwargs["uuid"] = get_uuid(parsed.osw_id_fn)
-        if name is None:
-            kwargs["name"] = parsed.name
-    elif not page_exists(f"File:{parsed.osw_id_fn}"):
-        # OSW-ID alone, and no page yet: create it with that OSW-ID. The name
-        # is the local file name unless one is given.
-        kwargs["uuid"] = get_uuid(parsed.osw_id_fn)
-    return UploadPlan(kwargs, name)
+        if not title:
+            # name and OSW-ID: the page is the one the OSW-ID names
+            kwargs["uuid"] = get_uuid(parsed.osw_id_fn)
+        if name is not None:
+            return UploadPlan(kwargs, name)
+        kwargs["name"] = parsed.name
+        # upload as '<name><suffixes>', so the default label holds no OSW-ID
+        return UploadPlan(
+            kwargs, build_target_fn(FilenameMode.name, parsed.osw_id_fn, parsed.name)
+        )
+    # OSW-ID alone
+    if title and page_title != parsed.osw_id_fn:
+        return UploadPlan(kwargs, name)
+    full_title = f"File:{parsed.osw_id_fn}"
+    if not page_exists(full_title):
+        if not title:
+            # no page yet: create it with that OSW-ID. The name is the local
+            # file name unless one is given.
+            kwargs["uuid"] = get_uuid(parsed.osw_id_fn)
+        return UploadPlan(kwargs, name)
+    kept = stored_name(full_title) if name is None and stored_name else None
+    if not kept:
+        return UploadPlan(kwargs, name)
+    # the existing page of that OSW-ID keeps its name. The upload name only
+    # fills in a label the page does not have yet.
+    kwargs["name"] = kept
+    return UploadPlan(
+        kwargs, build_target_fn(FilenameMode.name, parsed.osw_id_fn, kept)
+    )

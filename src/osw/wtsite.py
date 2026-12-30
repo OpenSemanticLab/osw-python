@@ -51,6 +51,32 @@ SLOTS = {
 }
 
 
+def slot_file_name(
+    dump_name: str,
+    slot_key: str,
+    content_model: str,
+    skip_slot_suffix_for_main: bool = False,
+) -> str:
+    """The file name WtPage.dump gives the content of one slot.
+
+    ``<name>.slot_<slot>.<content_model>`` (Scribunto is written as ``lua``);
+    with ``skip_slot_suffix_for_main`` the main slot is ``<name>.<content_model>``.
+    The name may contain "/" for subpages: split it to get the path parts.
+    """
+    if content_model == "Scribunto":
+        content_model = "lua"
+    if slot_key == "main" and skip_slot_suffix_for_main:
+        return f"{dump_name}.{content_model}"
+    return f"{dump_name}.slot_{slot_key}.{content_model}"
+
+
+def slot_file_text(content) -> str:
+    """The text WtPage.dump writes for the content of one slot."""
+    if isinstance(content, (dict, list)):
+        return json.dumps(content, indent=4, ensure_ascii=False)
+    return content
+
+
 def _combine_into(update: dict, combined: dict) -> None:
     """Merges update into combined in place, recursing into nested dicts
 
@@ -2450,14 +2476,10 @@ class WtPage:
                 f__.write(content__)
 
         def dump_slot_content(slot_key_, content_type_, content_):
-            if isinstance(content_, dict):
-                content_ = json.dumps(content_, indent=4, ensure_ascii=False)
-            if content_type_ == "Scribunto":
-                content_type_ = "lua"
-            if slot_key_ == "main" and config.skip_slot_suffix_for_main:
-                file_name_ = f"{dump_name}.{content_type_}"
-            else:
-                file_name_ = f"{dump_name}.slot_{slot_key_}.{content_type_}"
+            content_ = slot_file_text(content_)
+            file_name_ = slot_file_name(
+                dump_name, slot_key_, content_type_, config.skip_slot_suffix_for_main
+            )
             # handle subpages:
             file_path_ = os.path.join(tar_dir, *file_name_.split("/"))
             save_to_file(file_path_, content_)

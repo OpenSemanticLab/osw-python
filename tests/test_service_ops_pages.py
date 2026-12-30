@@ -904,3 +904,19 @@ def test_export_without_cap_reads_file_without_a_huge_read_size(monkeypatch):
     )
 
     assert info["files"][0]["size"] == len(PNG)
+
+
+def test_source_url_encodes_spaces_and_special_characters():
+    title = "Item:My page/sub \u00e4?#"
+    site = FakeSite(SRC).add(title, revid=3, main="text")
+    envelope, _info = pages.build_envelope(_ctx(site), title, cap=None)
+    target = FakeSite(DST)
+
+    pages.apply_envelope(
+        _ctx(target), envelope, overwrite=False, dry_run=False, tool="import_page"
+    )
+
+    url = f"https://{SRC}/wiki/Item:My_page/sub_%C3%A4%3F%23"
+    assert envelope.source.url == url
+    edits = [entry for entry in target.log if entry[0] == "edit"]
+    assert edits[0][2] == f"[osw import_page] copied from {url} revision 3"

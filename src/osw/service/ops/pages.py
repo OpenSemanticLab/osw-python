@@ -302,7 +302,7 @@ def build_envelope(
     envelope = PageTransferEnvelope(
         source=PageTransferSource(
             domain=domain,
-            url=f"https://{domain}/wiki/{title}",
+            url=_page_url(domain, title),
             revision_ids=revision_ids,
             exported_at=_now(),
         ),
@@ -605,6 +605,12 @@ def _check_envelope(envelope: PageTransferEnvelope) -> dict[str, bytes]:
     return binaries
 
 
+def _page_url(domain: str, title: str) -> str:
+    """URL of ``title`` on ``domain``, with spaces as ``_`` and the title encoded."""
+    path = urllib.parse.quote(title.replace(" ", "_"), safe=":/")
+    return f"https://{domain}/wiki/{path}"
+
+
 def _strip_copied_from(content: Any) -> Any:
     if isinstance(content, dict) and COPIED_FROM_KEY in content:
         return {k: v for k, v in content.items() if k != COPIED_FROM_KEY}
@@ -719,7 +725,7 @@ def apply_envelope(
             entry["action"] = action
 
             if action in ("create", "update") and not dry_run:
-                url = f"https://{envelope.source.domain}/wiki/{title}"
+                url = _page_url(envelope.source.domain, title)
                 revision = envelope.source.revision_ids.get(title)
                 summary = f"{SUMMARY_PREFIX} copied from {url} revision {revision}"
                 if file_differs:

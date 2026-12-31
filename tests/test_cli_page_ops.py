@@ -22,6 +22,7 @@ from osw.service.ledger import Ledger
 from osw.service.ops import pages
 from osw.service.registry import REGISTRY, bind, iter_operations
 from tests.page_fakes import (
+    CAT1,
     DST,
     FILE,
     ITEM,
@@ -95,7 +96,7 @@ def _cli_ctx(tmp_path, **settings):
 def _run_copy(ctx, **kwargs):
     kwargs.setdefault("source", SRC)
     kwargs.setdefault("target", DST)
-    return bind(REGISTRY["copy_page"], ctx)(ITEM, **kwargs)
+    return bind(REGISTRY["copy_page"], ctx)([ITEM], **kwargs)
 
 
 def _ledger_entries(ledger, drop=("first_created_at", "last_modified_at")):
@@ -127,7 +128,7 @@ def test_cli_copy_matches_import_page(monkeypatch, tmp_path, dry_run):
     source2, target2 = make_source(), FakeSite(DST)
     other = tmp_path / "other"
     ledger2 = Ledger(domain=DST, state_dir=str(other))
-    exported = pages.export_page(make_ctx(source2), ITEM, include_files=True)
+    exported = pages.export_page(make_ctx(source2), [ITEM], include_files=True)
     target_ctx = Context(
         Settings(domain=DST, username="u", password="p", state_dir=str(other)),
         Policy(),
@@ -327,8 +328,203 @@ def test_cli_save_package_has_no_size_limit(tmp_path):
     ctx.osw.site.store[ITEM]["main"] = "x" * 5000
 
     result = bind(REGISTRY["save_package_to_dir"], ctx)(
-        ITEM, target_dir=str(tmp_path / "pkg"), include_files=True
+        [ITEM], target_dir=str(tmp_path / "pkg"), include_files=True
     )
 
-    assert len(result["files"]) == 7
+    assert len(result["files"]) == 8
     assert (tmp_path / "pkg" / "File" / FILE.split(":")[1]).read_bytes() == PNG
+
+
+# -- several titles, typed dependency options, load-package ------------------
+def _two_page_source():
+    source = make_source()
+    source.add(CAT1, revid=3, jsondata={"label": "c"})
+    source.store[ITEM]["jsondata"]["type"] = [CAT1]
+    return source
+
+
+def test_cli_copy_takes_several_titles_as_positional_arguments(monkeypatch, runner):
+    source, target = _two_page_source(), FakeSite(DST)
+    _connections(monkeypatch, source, target)
+
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "page",
+            "copy",
+            ITEM,
+            CAT1,
+            "--source",
+            SRC,
+            "--target",
+            DST,
+            "--no-dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert [(p["title"], p["role"], p["action"]) for p in out["pages"]] == [
+        (ITEM, "page", "create"),
+        (CAT1, "page", "create"),
+    ]
+    assert set(target.store) == {ITEM, CAT1}
+
+
+def test_cli_copy_names_the_missing_title(monkeypatch, runner):
+    target = FakeSite(DST)
+    _connections(monkeypatch, make_source(), target)
+
+    result = runner.invoke(
+        app,
+        [
+            *["--json", "page", "copy", ITEM, "Item:OSWgone"],
+            *["--source", SRC, "--target", DST, "--no-dry-run"],
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "Item:OSWgone" in result.stdout + result.stderr
+    assert target.log == []
+
+
+def test_cli_copy_has_typed_dependency_options_and_no_depth_option(monkeypatch, runner):
+    source, target = _two_page_source(), FakeSite(DST)
+    _connections(monkeypatch, source, target)
+    base = ["--json", "page", "copy", ITEM, "--source", SRC, "--target", DST]
+
+    plain = json.loads(runner.invoke(app, base).stdout)
+    categories = runner.invoke(
+        app, [*base, "--include-categories", "--category-depth", "1"]
+    )
+    old = runner.invoke(app, [*base, "--dependency-depth", "1"])
+
+    assert [p["title"] for p in plain["pages"]] == [ITEM]
+    assert plain["dependencies"] == [{"title": CAT1, "status": "missing"}]
+    assert categories.exit_code == 0, categories.stderr
+    assert [p["title"] for p in json.loads(categories.stdout)["pages"]] == [CAT1, ITEM]
+    assert old.exit_code == 2
+
+
+def test_cli_copy_signature_has_titles_and_no_title():
+    params = REGISTRY["copy_page"].fn.__annotations__
+    assert "titles" in params and "title" not in params
+
+
+def test_cli_save_then_load_package_round_trip(monkeypatch, runner, tmp_path):
+    source = _two_page_source()
+    src_osw = MagicMock()
+    src_osw.site = source
+    monkeypatch.setattr(Context, "osw", property(lambda self: src_osw))
+    out_dir = tmp_path / "pkg"
+
+    saved = runner.invoke(
+        app,
+        [
+            *["--json", "page", "save-package", ITEM, CAT1],
+            *["--dir", str(out_dir), "--include-files"],
+        ],
+    )
+    assert saved.exit_code == 0, saved.stderr
+    assert json.loads(saved.stdout)["titles"] == [ITEM, CAT1]
+    assert (out_dir / "transfer.json").is_file()
+
+    target = FakeSite(DST)
+    dst_osw = MagicMock()
+    dst_osw.site = target
+    monkeypatch.setattr(Context, "osw", property(lambda self: dst_osw))
+    dry = runner.invoke(app, ["--json", "page", "load-package", "--dir", str(out_dir)])
+
+    assert dry.exit_code == 0, dry.stderr
+    out = json.loads(dry.stdout)
+    assert out["dry_run"] is True
+    assert [(p["title"], p["role"], p["action"]) for p in out["pages"]] == [
+        (FILE, "file", "create"),
+        (ITEM, "page", "create"),
+        (CAT1, "page", "create"),
+    ]
+    assert target.log == []
+
+    written = runner.invoke(
+        app, ["--json", "page", "load-package", "--dir", str(out_dir), "--no-dry-run"]
+    )
+
+    assert written.exit_code == 0, written.stderr
+    kinds = [(e[0], e[1]) for e in target.log if e[0] in ("upload", "edit")]
+    assert kinds.index(("upload", FILE[5:])) < kinds.index(("edit", FILE))
+    assert set(target.store) == {ITEM, CAT1, FILE}
+    ledger = Ledger(domain=SRC, state_dir=str(tmp_path / "state"))
+    entries = _ledger_entries(ledger)
+    assert set(entries) == {ITEM, CAT1, FILE}
+    assert entries[ITEM]["tools"] == ["load_package_from_dir"]
+
+    again = runner.invoke(
+        app, ["--json", "page", "load-package", "--dir", str(out_dir), "--no-dry-run"]
+    )
+    assert [p["action"] for p in json.loads(again.stdout)["pages"]] == ["skip"] * 3
+
+
+def test_cli_load_package_is_registered_and_blocked_by_read_only(
+    monkeypatch, runner, tmp_path
+):
+    op = REGISTRY["load_package_from_dir"]
+    assert op.surfaces == frozenset({"cli"}) and op.writes is True
+    assert (op.group, op.command) == ("page", "load-package")
+    assert op not in list(iter_operations(surface="mcp"))
+    target = FakeSite(DST)
+    dst_osw = MagicMock()
+    dst_osw.site = target
+    monkeypatch.setattr(Context, "osw", property(lambda self: dst_osw))
+
+    result = runner.invoke(
+        app, ["--read-only", "page", "load-package", "--dir", str(tmp_path)]
+    )
+
+    assert result.exit_code != 0
+    assert target.log == []
+
+
+def test_cli_load_package_reports_a_missing_directory(monkeypatch, runner, tmp_path):
+    dst_osw = MagicMock()
+    dst_osw.site = FakeSite(DST)
+    monkeypatch.setattr(Context, "osw", property(lambda self: dst_osw))
+
+    result = runner.invoke(
+        app, ["page", "load-package", "--dir", str(tmp_path / "nothing")]
+    )
+
+    assert result.exit_code != 0
+
+
+def test_cli_load_package_missing_directory_is_not_found(monkeypatch, runner, tmp_path):
+    dst_osw = MagicMock()
+    dst_osw.site = FakeSite(DST)
+    monkeypatch.setattr(Context, "osw", property(lambda self: dst_osw))
+    missing = str(tmp_path / "nothing")
+
+    result = runner.invoke(app, ["--json", "page", "load-package", "--dir", missing])
+
+    assert result.exit_code != 0
+    assert "NotFound" in result.stderr and missing in result.stderr
+    assert "InvalidInput" not in result.stderr
+
+
+def test_cli_load_package_wraps_an_os_error(monkeypatch, runner, tmp_path):
+    from osw.cli import ops as cli_ops
+
+    def boom(site, source):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(cli_ops, "read_package_dir", boom)
+    dst_osw = MagicMock()
+    dst_osw.site = FakeSite(DST)
+    monkeypatch.setattr(Context, "osw", property(lambda self: dst_osw))
+
+    result = runner.invoke(
+        app, ["--json", "page", "load-package", "--dir", str(tmp_path)]
+    )
+
+    assert result.exit_code != 0
+    assert "PermissionError" not in result.stderr
+    assert "Traceback" not in result.stderr

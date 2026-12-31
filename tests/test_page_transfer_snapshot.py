@@ -58,10 +58,10 @@ def _snapshot(tmp_path):
     source.add(FILE, revid=4, main="file text", jsondata={"name": "b.png"})
     source.files[FILE] = PNG
 
-    exported = pages.export_page(_ctx(source), SUBPAGE, include_files=True)
+    exported = pages.export_page(_ctx(source), [SUBPAGE], include_files=True)
     package = json.loads(base64.b64decode(exported["package"]))
     envelope, _ = pages.build_envelope(
-        _ctx(source), SUBPAGE, include_files=True, cap=None
+        _ctx(source), [SUBPAGE], include_files=True, cap=None
     )
     written = pages.write_package_dir(envelope, tmp_path)
     target = FakeSite(DST)

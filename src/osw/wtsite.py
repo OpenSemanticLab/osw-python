@@ -1352,6 +1352,14 @@ class WtSite:
         offline: Optional[bool] = True
         """Skip reading the page content from the webserver
         before reading the local content, if True."""
+        strict: bool = False
+        """If True, a slot file or binary that packages.json lists but that is
+        missing raises FileNotFoundError, a path that resolves outside
+        'storage_path' raises ValueError and a missing packages info file raises
+        FileNotFoundError (no fallback to another JSON file). Both messages name
+        the relative path from packages.json. The url encoded slot paths are decoded
+        before they are looked up. If False, missing files are skipped and the
+        fallback is used."""
 
     class ReadPagePackageResult(OswBaseModel):
         """Return type of read_page_package."""
@@ -1371,6 +1379,11 @@ class WtSite:
         """Read a page package, which is a locally stored collection of wiki pages and
         their slots' content.
 
+        The content model of a slot is the suffix of its file, the inverse of
+        slot_file_name: 'lua' stands for Scribunto, and a file without suffix gets
+        the default model of the slot. Files with the suffix 'json' are parsed,
+        all other files are read as text.
+
         Parameters
         ----------
         param: ReadPagePackageParam
@@ -1384,6 +1397,7 @@ class WtSite:
         packages_info_file_name = param.packages_info_file_name
         selected_slots = param.selected_slots
         debug = param.debug
+        strict = param.strict
         # Test arguments / set default value
         if not os.path.exists(storage_path):
             raise FileNotFoundError(f"Storage path '{storage_path}' does not exist.")
@@ -1402,6 +1416,10 @@ class WtSite:
         if os.path.exists(pi_fp) and os.path.isfile(pi_fp):
             if debug:
                 _logger.debug(f"Found packages info file at '{pi_fp}'.")
+        elif strict:
+            raise FileNotFoundError(
+                f"Packages info file '{packages_info_file_name}' not found."
+            )
         else:
             if debug:
                 _logger.debug(
@@ -1436,6 +1454,11 @@ class WtSite:
                 raise json.JSONDecodeError(
                     f"Malformed JSON in '{pi_fp}': {e.msg}", e.doc, e.pos
                 ) from e
+        if strict and not (
+            isinstance(packages_json, dict)
+            and isinstance(packages_json.get("packages"), dict)
+        ):
+            raise ValueError(f"'{packages_info_file_name}' has no 'packages' entry.")
         # Assume that the pages files are located in the subdir
         storage_path_content = ut.list_files_and_directories(
             search_path=storage_path, recursive=True
@@ -1459,12 +1482,25 @@ class WtSite:
             parent_dir: List[Union[str, Path]],
             url_path: str,
             files_in_storage_path: List[Path],
+            slot_key: Optional[str] = None,
         ) -> Union[str, Dict]:
+            if strict:
+                # WtPage.dump writes slot paths url encoded
+                url_path = urllib.parse.unquote(url_path)
+            found_empty = False
             for pdir in parent_dir:
+                check_inside(pdir, url_path)
                 slot_path = pdir / url_path
                 if slot_path in files_in_storage_path:
-                    with open(slot_path, encoding="utf-8") as f:
-                        file_content = f.read()
+                    try:
+                        with open(slot_path, encoding="utf-8") as f:
+                            file_content = f.read()
+                    except UnicodeDecodeError:
+                        if not strict:
+                            raise
+                        raise ValueError(
+                            f"'{url_path}' (slot '{slot_key}') is not UTF-8 text."
+                        ) from None
                     # Makes sure not to open an empty file with json
                     if len(file_content) > 0:
                         if url_path.endswith(".json"):
@@ -1482,6 +1518,12 @@ class WtSite:
                         #  (wikitext, lua for Scribunto, css, javascript, ...),
                         #  so every suffix other than .json is text content.
                         return file_content
+                    found_empty = True
+            if strict and not found_empty:
+                raise FileNotFoundError(
+                    f"The package lists '{url_path}', which does not exist in the "
+                    f"directory."
+                )
 
         def find_package_file(
             parent_dir: List[Union[str, Path]],
@@ -1489,16 +1531,52 @@ class WtSite:
             files_in_storage_path: List[Path],
         ) -> Optional[Path]:
             for pdir in parent_dir:
+                check_inside(pdir, url_path)
                 file_path = Path(pdir) / url_path
                 if file_path in files_in_storage_path:
                     return file_path
             return None
+
+        def check_inside(parent: Path, url_path: str):
+            """In strict mode: raise ValueError if 'url_path' leaves storage_path."""
+            if not strict:
+                return
+            root = storage_path.resolve()
+            resolved = (Path(parent) / url_path).resolve()
+            if resolved != root and root not in resolved.parents:
+                raise ValueError(f"'{url_path}' points outside the package directory.")
+
+        def set_slot(page_obj: "WtPage", slot_key: str, url_path: str, content):
+            """Set the content and the content model given by the file suffix."""
+            suffix = Path(url_path).suffix[1:]
+            if suffix == "lua":
+                content_model = "Scribunto"
+            elif suffix:
+                content_model = suffix
+            else:
+                content_model = SLOTS.get(slot_key, {}).get("content_model")
+            if content_model is not None:
+                if slot_key in page_obj._slots:
+                    page_obj._content_model[slot_key] = content_model
+                elif slot_key in SLOTS:
+                    page_obj.create_slot(slot_key, content_model)
+            page_obj.set_slot_content(slot_key=slot_key, content=content)
 
         # Create WtPage objects
         pages = []
         file_paths = {}
         for _package_name, package_dict in packages_json["packages"].items():
             for page in package_dict["pages"]:
+                if (
+                    strict
+                    and page["namespace"]
+                    not in package.NAMESPACE_CONST_TO_NAMESPACE_MAPPING
+                ):
+                    raise ValueError(
+                        f"Package page '{page.get('name')}' has an unknown "
+                        f"namespace {page['namespace']!r} in "
+                        f"'{packages_info_file_name}'."
+                    )
                 namespace = package.NAMESPACE_CONST_TO_NAMESPACE_MAPPING[
                     page["namespace"]
                 ]
@@ -1526,27 +1604,41 @@ class WtSite:
                 for slot_name, slot_dict in _selected_slots.items():
                     if slot_name == "main":
                         # Main slot is special
+                        if strict and not page.get("urlPath"):
+                            # a page without a main file has no main content
+                            continue
                         slot_content = get_slot_content(
                             parent_dir=sub_dirs,
                             url_path=page["urlPath"],
                             files_in_storage_path=storage_path_content["files"],
+                            slot_key="main",
                         )
                         if slot_content is not None:
-                            page_obj.set_slot_content(
-                                slot_key="main",
-                                content=slot_content,
-                            )
+                            set_slot(page_obj, "main", page["urlPath"], slot_content)
                     else:
+                        if strict and not slot_dict.get("urlPath"):
+                            raise ValueError(
+                                f"Slot '{slot_name}' of '{namespace}:{name}' has no "
+                                f"urlPath in '{packages_info_file_name}'."
+                            )
                         slot_content = get_slot_content(
                             parent_dir=sub_dirs,
                             url_path=slot_dict["urlPath"],
                             files_in_storage_path=storage_path_content["files"],
+                            slot_key=slot_name,
                         )
                         if slot_content is not None:
-                            page_obj.set_slot_content(
-                                slot_key=slot_name,
-                                content=slot_content,
+                            set_slot(
+                                page_obj, slot_name, slot_dict["urlPath"], slot_content
                             )
+                if strict and not page.get("urlPath"):
+                    # no main file: drop the empty main slot a new WtPage has
+                    for slot_dict in (
+                        page_obj._slots,
+                        page_obj._slots_changed,
+                        page_obj._content_model,
+                    ):
+                        slot_dict.pop("main", None)
                 file_url_path = page.get("fileURLPath")
                 if file_url_path:
                     file_path = find_package_file(
@@ -1554,6 +1646,11 @@ class WtSite:
                         url_path=file_url_path,
                         files_in_storage_path=storage_path_content["files"],
                     )
+                    if file_path is None and strict:
+                        raise FileNotFoundError(
+                            f"The package lists '{file_url_path}', which does not "
+                            f"exist in the directory."
+                        )
                     if file_path is None:
                         _logger.warning(
                             f"File '{file_url_path}' of page '{page_obj.title}' "

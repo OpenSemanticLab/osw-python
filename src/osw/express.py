@@ -1043,7 +1043,7 @@ OswExpress.update_forward_refs()
 #      as well = crawl)
 #    * Get query results into a pandas.DataFrame
 #    * upload any file to wiki whilst specifying the page to attach it to + select a
-#      property to link it to [basic example at file_upload_download.py]
+#      property to link it to [basic example at file_controller_upload_download.py]
 #      inputs:
 #           source:Union[LocalFileController, WikiFileController, str, Path],
 #           target_fpt_or_uri: Optional[str]

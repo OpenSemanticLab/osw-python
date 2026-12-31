@@ -45,10 +45,13 @@ from osw.service.filetransfer import (
 )
 from osw.service.labels import LabelsParam, build_labels
 from osw.service.ledger import Ledger, LedgerRecord
+from osw.service.ops.files_dir import _access_error
 from osw.service.ops.pages import (
+    DEFAULT_CATEGORY_DEPTH,
     _title_of,
     apply_envelope,
     build_envelope,
+    read_package_dir,
     write_package_dir,
 )
 from osw.service.registry import operation
@@ -208,24 +211,31 @@ def _domain_context(ctx: Context, domain: str, osw, with_ledger: bool) -> Contex
 )
 def copy_page(
     ctx: Context,
-    title: str,
+    titles: Annotated[list[str], typer.Argument(help="Full titles of the pages.")],
     source: Annotated[str, typer.Option(help="Domain of the wiki to copy from.")],
     target: Annotated[str, typer.Option(help="Domain of the wiki to copy to.")],
     include_files: bool = False,
-    dependency_depth: int = 0,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
     overwrite: bool = False,
     dry_run: bool = True,
 ) -> dict:
-    """Copy a page with its slots and files from one wiki to another.
+    """Copy pages with their slots and files from one wiki to another.
 
-    Reads ``title`` from --source and writes it to --target, with the same
-    rules and result as the import_page tool, but without a size limit and
-    without moving the content through an agent. ``dry_run`` defaults to true:
-    nothing is written and the result tells what would happen; repeat with
+    Reads the pages ``titles`` from --source and writes them to --target, with
+    the same rules and result as the import_page tool, but without a size limit
+    and without moving the content through an agent. ``dry_run`` defaults to
+    true: nothing is written and the result tells what would happen; repeat with
     --no-dry-run to write. An existing page is only replaced with --overwrite.
-    --include-files adds the files the page refers to; --dependency-depth N
-    also copies dependency pages found up to depth N, if they are missing on the
-    target. Written pages are recorded in the ledger of the target.
+    --include-categories also copies the categories of the pages (their type and
+    parent categories, up to --category-depth levels), --include-properties the
+    properties and --include-templates the templates that the pages and the
+    included categories refer to, each only if it is missing on the target.
+    --include-files adds the files that any copied page refers to. Items are
+    never copied as dependencies. Written pages are recorded in the ledger of
+    the target.
     """
     connections = []
     try:
@@ -237,9 +247,12 @@ def copy_page(
         target_ctx = _domain_context(ctx, target, target_osw, with_ledger=True)
         envelope, _info = build_envelope(
             source_ctx,
-            title,
+            titles,
+            include_categories=include_categories,
+            category_depth=category_depth,
+            include_properties=include_properties,
+            include_templates=include_templates,
             include_files=include_files,
-            dependency_depth=dependency_depth,
             cap=None,
         )
         return apply_envelope(
@@ -263,32 +276,40 @@ def copy_page(
 )
 def save_package_to_dir(
     ctx: Context,
-    title: str,
+    titles: Annotated[list[str], typer.Argument(help="Full titles of the pages.")],
     target_dir: Annotated[
         str, typer.Option("--dir", help="Directory to write the page package to.")
     ],
     include_files: bool = False,
-    dependency_depth: int = 0,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
     overwrite: bool = False,
 ) -> dict:
-    """Save a page, its files and dependencies as a page package directory.
+    """Save pages, their files and dependencies as a page package directory.
 
-    Writes ``packages.json`` and one file per slot to --dir, in the layout of
-    a page package, so the result can be edited or put under version control.
-    Has no size limit. Existing files are only replaced with --overwrite.
-    Writes nothing to the wiki.
+    Writes ``packages.json``, ``transfer.json`` and one file per slot to --dir,
+    in the layout of a page package, so the result can be edited or put under
+    version control. The dependency options are those of ``osw page copy``. Has
+    no size limit. Existing files are only replaced with --overwrite. Writes
+    nothing to the wiki. Write the directory to a wiki with
+    ``osw page load-package``.
     """
     envelope, info = build_envelope(
         ctx,
-        title,
+        titles,
+        include_categories=include_categories,
+        category_depth=category_depth,
+        include_properties=include_properties,
+        include_templates=include_templates,
         include_files=include_files,
-        dependency_depth=dependency_depth,
         cap=None,
     )
     target = Path(target_dir)
     result = write_package_dir(envelope, target, overwrite=overwrite)
     return {
-        "title": title,
+        "titles": info["titles"],
         "path": str(target),
         "files": result["files"],
         "pages": [_title_of(p) for p in envelope.pages],
@@ -296,6 +317,49 @@ def save_package_to_dir(
         "dependencies_complete": envelope.dependencies_complete,
         "hint": info["hint"],
     }
+
+
+@operation(
+    group="page",
+    cli_name="load-package",
+    surfaces=frozenset({"cli"}),
+    writes=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+)
+def load_package_from_dir(
+    ctx: Context,
+    source_dir: Annotated[
+        str, typer.Option("--dir", help="Page package directory to read.")
+    ],
+    overwrite: bool = False,
+    dry_run: bool = True,
+) -> dict:
+    """Write a page package directory to the active wiki.
+
+    Reads ``packages.json``, the slot files and the binaries that it lists from
+    --dir, for example a directory made by ``osw page save-package``, with the
+    same rules and result as ``osw page copy``. ``dry_run`` defaults to true:
+    nothing is written and the result tells what would happen; repeat with
+    --no-dry-run to write. An existing page is only replaced with --overwrite;
+    dependency pages from ``transfer.json`` are never overwritten. In a
+    directory without ``transfer.json`` every page is a requested page. Written
+    pages are recorded in the ledger of the active instance.
+    """
+    source = Path(source_dir)
+    try:
+        if not source.is_dir():
+            raise errors.NotFound(f"'{source_dir}' is not a directory.")
+        envelope = read_package_dir(ctx.osw.site, source)
+    except OSError as exc:
+        raise _access_error("read", source_dir, exc) from None
+    return apply_envelope(
+        ctx,
+        envelope,
+        overwrite=overwrite,
+        dry_run=dry_run,
+        tool="load_package_from_dir",
+    )
 
 
 @operation(

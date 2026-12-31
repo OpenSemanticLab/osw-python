@@ -1,6 +1,9 @@
 import re
 
 from pybars import Compiler
+from pybars._compiler import _blockHelperMissing
+
+from osw.utils.js_values import JsFloat, js_number_to_string
 
 
 def compile_handlebars_template(template):
@@ -120,15 +123,16 @@ class _JsArray(list):
 
     def __getitem__(self, key):
         # pybars resolves a path segment such as [0] or length on a list only
-        # when the type is exactly list, a subclass gets the segment as a string
+        # when the type is exactly list, a subclass gets the segment as a string.
+        # Anything else is undefined in JavaScript and renders empty, also a
+        # name of a list method such as count, which pybars would otherwise
+        # find with getattr().
         if isinstance(key, str):
             if key == "length":
                 return len(self)
-            if not key.isdigit():
-                raise KeyError(key)
+            if not key.isdigit() or int(key) >= len(self):
+                return None
             key = int(key)
-            if key >= len(self):
-                return {}
         return super().__getitem__(key)
 
 
@@ -140,6 +144,8 @@ def _js_str(value) -> str:
         return "true" if value else "false"
     if isinstance(value, dict):
         return "[object Object]"
+    if isinstance(value, float):
+        return js_number_to_string(value)
     return str(value)
 
 
@@ -147,15 +153,28 @@ def _with_js_arrays(data):
     """Copy of data with every list replaced by a _JsArray.
 
     An integral float becomes an int: JavaScript has one number type, so
-    Handlebars.js renders 1.0 from the JSON data as "1".
+    Handlebars.js renders 1.0 from the JSON data as "1". Any other float
+    renders like a JavaScript number, e.g. 1e-7 and not 1e-07.
     """
     if isinstance(data, list):
         return _JsArray(_with_js_arrays(item) for item in data)
     if isinstance(data, dict):
         return {key: _with_js_arrays(value) for key, value in data.items()}
-    if isinstance(data, float) and data.is_integer() and abs(data) < 1e21:
-        return int(data)
+    if isinstance(data, float):
+        # an int shows the exact binary value, above 2^53 that has more digits
+        # than the shortest representation JavaScript prints
+        if data.is_integer() and abs(data) < 2**53:
+            return int(data)
+        return JsFloat(data)
     return data
+
+
+def _block_helper_missing(this, options, context):
+    """Section block {{#v}}...{{/v}} of pybars, which loops only over the exact
+    type list. A _JsArray loops like a plain list, as in Handlebars.js."""
+    if isinstance(context, _JsArray):
+        context = list(context)
+    return _blockHelperMissing(this, options, context)
 
 
 def eval_compiled_handlebars_template(
@@ -182,6 +201,7 @@ def eval_compiled_handlebars_template(
     """
 
     default_helpers = {
+        "blockHelperMissing": _block_helper_missing,
         "join": helper_join,
         "replace": helper_replace,
     }

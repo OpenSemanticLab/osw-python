@@ -15,7 +15,7 @@ def fake_files(monkeypatch):
 
 
 def test_import_reports_failed_and_records_only_written_slots(monkeypatch):
-    exported = pages.export_page(_ctx(_source(with_file=False)), ITEM)
+    exported = pages.export_page(_ctx(_source(with_file=False)), [ITEM])
     target = FakeSite(DST)
     original_edit = FakePage.edit
 
@@ -42,7 +42,7 @@ def test_import_reports_failed_and_records_only_written_slots(monkeypatch):
 
 
 def test_import_writes_no_ledger_entry_when_every_slot_was_ignored(monkeypatch):
-    exported = pages.export_page(_ctx(_source(with_file=False)), ITEM)
+    exported = pages.export_page(_ctx(_source(with_file=False)), [ITEM])
     target = FakeSite(DST)
 
     def edit_ignoring_everything(self, *args, **kwargs):

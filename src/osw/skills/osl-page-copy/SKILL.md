@@ -1,19 +1,19 @@
 ---
 name: osl-page-copy
-description: Use when copying a page, with its slots and files, from one OpenSemanticLab (OSL) wiki to another, or when saving a page as a page package directory. Requires the `osw` CLI or the osw MCP server.
+description: Use when copying pages, with their slots and files, from one OpenSemanticLab (OSL) wiki to another, or when saving pages as a page package directory and loading it into a wiki. Requires the `osw` CLI or the osw MCP server.
 metadata:
-  version: "2.10.0"
+  version: "2.11.0"
 ---
 
 # OSL page copy
 
-Copy one page with all its slots, its file and optionally the files and
-dependency pages it refers to, from a source wiki to a target wiki. A dry run
-comes first and writes nothing.
+Copy one or more pages with all their slots, their files and optionally the
+files and dependency pages they refer to, from a source wiki to a target wiki.
+A dry run comes first and writes nothing.
 
 Commands are shown in CLI form where one exists. The MCP tools are
-`export_page`, `import_page`, `download_file_content`, `get_ledger` and
-`save_page_package`.
+`export_page`, `import_page`, `download_file_content`, `get_ledger`,
+`save_page_package` and `load_page_package`.
 
 ## What this skill needs
 
@@ -25,19 +25,21 @@ plus the `mcp` extra and a registered server for the MCP tools. Then stop.
 
 ## When to use this skill
 
-- Copying a page, or a File page with its binary, between two instances.
-- Copying a page together with the files it refers to.
+- Copying pages, or a File page with its binary, between two instances.
+- Copying pages together with the files they refer to.
 - Checking which dependency pages a copied page needs on the target.
-- Saving a page as a page package directory, for edit or version control.
+- Saving pages as a page package directory, for edit or version control, and
+  writing such a directory to a wiki.
 
 ## The copy flow with two MCP servers
 
 Use one osw MCP server per instance. The source server has `export_page`, the
 target server has `import_page`.
 
-1. Call `export_page` on the source server with the page title. Add
-   `include_files=true` to take the files the page refers to, and
-   `dependency_depth=N` to take dependency pages found up to depth N.
+1. Call `export_page` on the source server with `titles`, a list of full page
+   titles. Add dependencies by type (see "Choosing the dependencies"):
+   `include_files`, `include_categories`, `include_properties` and
+   `include_templates`.
 2. Call `import_page` on the target server with the `package` and `sha256`
    fields of that result, unchanged. `dry_run` is true by default, so this
    call writes nothing and the result tells what would happen.
@@ -74,8 +76,8 @@ Action of each page in `pages`:
 | `skip` | the page exists and `overwrite` is false (or it is a differing dependency) |
 | `failed` | the write failed; the remaining pages are not processed |
 
-The role of each page is `page` (the requested page, always last), `file` (a
-file the page refers to) or `dependency`. A file is uploaded before the slots
+The role of each page is `page` (a requested page, written last, in the order
+of `titles`), `file` (a file a collected page refers to) or `dependency`. A file is uploaded before the slots
 of its page. There is no rollback: pages written before a failure stay.
 
 Status of each dependency in `dependencies`:
@@ -91,6 +93,23 @@ Status of each dependency in `dependencies`:
 When `dependencies_complete` is false, the dependency walk stopped at
 `max_dependencies`, and deeper dependencies were not checked. `hint` and
 `warnings` give details.
+
+## Choosing the dependencies
+
+Each type has its own switch, in `export_page`, `save_page_package` and the CLI
+commands. All are off by default.
+
+| option | what it adds |
+| --- | --- |
+| `include_categories` | the categories in `type` of the pages and their parent categories (`subclass_of`, `allOf` and `@context` references), up to `category_depth` levels (default 10) |
+| `include_properties` | the `Property:` pages in the `@context` of the pages and of the included categories |
+| `include_templates` | the pages (for example `JsonSchema:`) that the schemas of the pages and of the included categories refer to by URL |
+| `include_files` | the files that any collected page refers to, for example the icon of a category, with their binaries |
+
+Items are never added as dependencies: an `Item:` page that a page names is not
+copied. A dependency of a type that is switched off is still listed in
+`dependencies` with `included` false when a requested page refers to it
+directly. `max_dependencies` limits the number of listed dependencies.
 
 ## Dependency pages and page packages
 
@@ -111,32 +130,47 @@ and does not move the content through an agent:
 
 ```
 osw page copy "Item:OSW..." --source wiki-a.example.org --target wiki-b.example.org
-osw page copy "Item:OSW..." --source wiki-a.example.org --target wiki-b.example.org --include-files --dependency-depth 1
+osw page copy "Item:OSW..." "Item:OSW..." --source wiki-a.example.org --target wiki-b.example.org --include-files --include-categories --include-properties
 osw page copy "Item:OSW..." --source wiki-a.example.org --target wiki-b.example.org --no-dry-run
 ```
 
-`osw page copy` is a dry run unless `--no-dry-run` is given, with the same
-rules and result as `import_page`. `--overwrite` replaces an existing page.
-Both domains need credentials, as for any `osw` command.
+`osw page copy` takes one or more titles. It is a dry run unless `--no-dry-run`
+is given, with the same rules and result as `import_page`. `--overwrite`
+replaces an existing page. Both domains need credentials, as for any `osw`
+command.
 
 To read the binary of a single file, use the `download_file_content` tool. It
 returns `content_base64`, `size`, `sha256` and `media_type`, and is limited by
 the same setting.
 
-## Saving a page as a page package directory
+## Saving pages as a page package directory and loading it
 
 ```
-osw page save-package "Item:OSW..." --dir ./my-package --include-files --dependency-depth 1
+osw page save-package "Item:OSW..." --dir ./my-package --include-files --include-categories
+osw page load-package --dir ./my-package
+osw page load-package --dir ./my-package --no-dry-run
 ```
 
-This writes `packages.json` and one file per slot, in the layout of the osw
-page package tools (`<Namespace>/<name>.slot_<slot>.<content model>`, the
-binary of a File page at `<Namespace>/<name>`). It writes nothing to the wiki
-and has no size limit. Existing files are replaced only with `--overwrite`.
+`save-package` writes `packages.json`, `transfer.json` and one file per slot, in
+the layout of the osw page package tools
+(`<Namespace>/<name>.slot_<slot>.<content model>`, the binary of a File page at
+`<Namespace>/<name>`). It writes nothing to the wiki and has no size limit.
+Existing files are replaced only with `--overwrite`. The directory can be
+inspected or edited before it is loaded.
 
-The MCP tool `save_page_package` does the same into the directory that the
-operator configured with OSW_FILES_DIR. It exists only when that is set. Pass a
-bare directory name as `dir_name`, never a path. It uses the size limit above.
+`load-package` reads such a directory and writes it to the active wiki (set it
+with `--instance` or the environment), with the same rules and result as
+`osw page copy`. It is a dry run unless `--no-dry-run` is given, and an existing
+page is replaced only with `--overwrite`. `transfer.json` says which pages were
+requested and which are dependencies; dependencies are never overwritten. In a
+directory without `transfer.json`, a plain page package, every page is treated
+as requested.
+
+The MCP tools `save_page_package` and `load_page_package` do the same inside
+the directory that the operator configured with OSW_FILES_DIR. They exist only
+when that is set, and `load_page_package` only when writes are allowed. Pass a
+bare directory name as `dir_name`, never a path. `save_page_package` uses the
+size limit above. `load_page_package` has a `dry_run` that defaults to true.
 
 ## Provenance
 
@@ -145,8 +179,13 @@ Every page that an import or a copy writes gets:
 - an edit summary (and an upload summary for a file) of the form
   `[osw import_page] copied from https://<source domain>/wiki/<title> revision <id>`,
   with the revision id of the page on the source at the time of the export;
+  without ` revision <id>` when the source has no revision ids, for example a
+  plain page package with a `baseURL`;
+  `[osw import_page] loaded from a page package directory` when the package has
+  no source domain. An edited package directory still carries the source URL
+  in its summary, because `transfer.json` keeps the origin;
 - an entry in the ledger of the target instance, with the tool name
-  (`import_page` or `copy_page`), the operation (`create` or `update`) and the
+  (`import_page`, `copy_page`, `load_page_package` or `load_package_from_dir`), the operation (`create` or `update`) and the
   slots written.
 
 Use the `get_ledger` tool to list the entries, newest first. It takes an

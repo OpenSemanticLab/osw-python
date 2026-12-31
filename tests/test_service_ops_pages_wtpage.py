@@ -32,7 +32,7 @@ def fake_files(monkeypatch):
 
 
 def _envelope():
-    envelope, _ = pages.build_envelope(make_ctx(make_source()), ITEM, cap=None)
+    envelope, _ = pages.build_envelope(make_ctx(make_source()), [ITEM], cap=None)
     return envelope
 
 

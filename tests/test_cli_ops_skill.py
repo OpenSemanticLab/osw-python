@@ -188,8 +188,16 @@ def test_page_copy_skill_contains_the_import_guidance_text():
         "exists_unchecked",
         "osw page copy",
         "save-package",
+        "load-package",
+        "load_page_package",
+        "include_categories",
+        "include_properties",
+        "include_templates",
+        "include_files",
+        "category_depth",
         "get_ledger",
         "[osw import_page] copied from",
     ):
         assert word in text
     assert "\u2013" not in text and "\u2014" not in text
+    assert "--dependency-depth" not in text

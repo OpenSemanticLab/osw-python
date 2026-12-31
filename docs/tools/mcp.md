@@ -227,6 +227,66 @@ host path.
   size, never a path. `download_file_to_dir` refuses to replace an existing file
   unless `overwrite=true`, and it stays available in read-only mode because it
   writes nothing to the wiki. `upload_file_from_dir` is a wiki write.
+- **Existing pages (`upload_file_content`, `upload_file_from_dir`,
+  `write_file_text`):** the tools take `overwrite` and `overwrite_meta`. Both
+  default to false when you do not give them. The page keeps its uuid, and
+  every check runs before any byte is sent. A refusal leaves the file and the
+  entity unchanged.
+  - The page does not exist: the file is stored and a new entity is written,
+    whatever the two flags are. Its uuid is read from the title when the title
+    is an OSW-ID, otherwise it is generated. The label defaults to the file
+    name, for example `photo.png`.
+  - The page exists and `overwrite` is not given or false: the upload is
+    refused with an error that says to use `overwrite=true`. Before this
+    change, `overwrite=false` still replaced the file bytes, so it no longer
+    does that.
+  - The page exists, `overwrite` is not given or false, and
+    `overwrite_meta=true`: refused as a contradiction. The error names both
+    flags.
+  - The page exists, `overwrite=true`, and `overwrite_meta` is not given or
+    false: the file is stored and the stored name and label are kept, as long
+    as the name matches and no given label differs from the stored one.
+  - The same, but the name differs or a given label differs: refused, and the
+    error names the stored and the new values and suggests
+    `overwrite_meta=true`. A label that is not given does not count as a
+    different label; see Labels below.
+  - The page exists, `overwrite=true` and `overwrite_meta=true`: the file is
+    stored and the name and label are replaced. The uuid stays the stored one.
+  - On an existing page, a file suffix that differs from the suffix of the page
+    title, for example a `.png` file for the page `File:OSWabc.bmp`, is refused
+    whatever `overwrite_meta` says. The comparison ignores case, so `.BMP`
+    matches `.bmp`. A new page is not checked.
+  - **Labels:** `upload_file_content`, `upload_file_from_dir` and
+    `write_file_text` take `labels`, a list of objects with `text` and `lang`.
+    `lang` defaults to `en` and the list can hold one entry per language. The
+    wiki label model supports `en` and `de`. An empty text, another language
+    or the same language twice is refused with a `ValidationError`. `labels`
+    replaces the default label (the file name) and counts as the new label in
+    the rules above, so without `overwrite_meta=true` a label that differs from
+    the stored one is refused before anything is uploaded.
+    Without `overwrite_meta=true` and with no label given, the stored label is kept
+    and never causes a refusal. When the page has no label, or only the
+    placeholder "Unnamed file", the file name is used as the label.
+  Errors and results never contain a path.
+
+  `download_file_to_dir` names the local file with `filename_mode`, unless you
+  pass `file_name`, which always wins. The modes are `name_and_osw_id` (the
+  default, for example `My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`),
+  `name` (`My_textfile.txt`) and `osw_id`
+  (`OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`). The name is the one stored on the
+  file page. A page without a stored name is saved under the `osw_id` form.
+
+  `upload_file_from_dir` reads the file name to find the target page. A name of
+  the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and
+  stores `<name>` as the name of the file. The default label is
+  `<name><suffixes>`, for example `My_textfile.txt`. A name of the form
+  `<OSW-ID><suffixes>` goes to the page of that OSW-ID. A missing page is
+  created with the file name as its name. An existing page keeps its stored
+  name and label, so a file downloaded with `filename_mode=osw_id` uploads back
+  with `overwrite=true` alone. Any other name creates a new page with a new
+  OSW-ID. The parameters `title` and `name` override what the file name gives.
+
+  The stored name is the file name without its last extension, for example photo.png is stored as photo.
 
 ```json
 "env": {

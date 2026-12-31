@@ -3,9 +3,9 @@ from typing import IO, Any, Dict, Optional
 
 import boto3
 
+import osw.model.entity as model
 from osw.auth import CredentialManager
 from osw.controller.file.remote import RemoteFileController
-from osw.core import model
 
 
 class S3FileController(model.S3File, RemoteFileController):

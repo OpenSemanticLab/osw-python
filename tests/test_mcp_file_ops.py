@@ -933,7 +933,7 @@ def test_upload_name_and_osw_id_file_name(_restore_wf, files_path):
 
     assert kwargs["title"] == OSW_ID_TXT
     assert kwargs["namespace"] == "File"
-    assert kwargs["name"] == "My_textfile"
+    assert "name" not in kwargs  # the controller derives the default name
     assert str(kwargs["uuid"]) == "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
 
 
@@ -961,7 +961,8 @@ def test_upload_osw_id_file_name_with_explicit_name(_restore_wf, files_path):
 
     files_dir.upload_file_from_dir(ctx, OSW_ID_TXT, name="mine.txt")
 
-    assert wf.put.call_args.args[0].name == "mine.txt"
+    assert wf.name == "mine.txt"
+    assert wf.put.call_args.args[0].name == OSW_ID_TXT
 
 
 def test_upload_plain_file_name_creates_new_page(_restore_wf, files_path):

@@ -26,7 +26,7 @@ def test_the_suffix_comes_from_the_title():
     controller._init()
 
     assert controller.suffix == ".png"
-    assert controller.name == "photo"
+    assert controller.name == "photo.png"  # a given name is stored as given
     assert controller.title == TITLE
 
 
@@ -48,4 +48,4 @@ def test_a_suffix_that_is_passed_in_wins():
     controller._init("photo.jpg", ".jpg")
 
     assert controller.suffix == ".jpg"
-    assert controller.name == "photo"
+    assert controller.name == "photo.jpg"  # a given name is stored as given

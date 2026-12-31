@@ -204,11 +204,19 @@ def upload_file_from_dir(
     ``file_name`` is a bare file name (no path) inside that directory.
     ``title`` is an optional full ``File:`` page title. Without it the file
     name decides the page: ``<name>_<OSW-ID><suffixes>`` goes to the page of
-    that OSW-ID and stores ``<name>``; ``<OSW-ID><suffixes>`` goes to the page
+    that OSW-ID and uses ``<name><suffixes>`` for the default name and label;
+    ``<OSW-ID><suffixes>`` goes to the page
     of that OSW-ID (created when it does not exist, named after ``file_name``;
     an existing page keeps its stored name);
-    any other name creates a page with a new OSW-ID. ``name`` sets the stored
-    name and wins over the file name. Use this for large files; for small binary content a
+    any other name creates a page with a new OSW-ID. ``name`` is the
+    machine-readable name, stored exactly as given. It never sets the suffix,
+    which comes from the file name for a new page and from the page title for
+    an existing one. Without it a new page gets the PascalCase file name with
+    its suffix, for example ``ReUse Mainpage.png`` is stored as
+    ``ReuseMainpagePng``, and an existing page keeps its name, except that ``overwrite_meta`` with a
+    real file name (not an OSW-ID alone) and no name replaces it by the
+    PascalCase file name. A file with
+    another suffix than the page of its OSW-ID is refused. Use this for large files; for small binary content a
     client already holds, upload_file_content is simpler. Records the page in
     the provenance ledger. Returns the title, the file name, the size in
     bytes and the url, never a path. On an existing page the upload
@@ -217,7 +225,7 @@ def upload_file_from_dir(
     upload is refused when the name would change or a given label differs;
     overwrite_meta=true replaces them. labels is a list
     of objects with text and lang (default en); it replaces the default label
-    (the file name).
+    (the file name with its suffix). A label has a suffix only if its last dot segment has 1 to 10 letters or digits and at least one letter; it must then match the suffix of the file.
     """
     label_models = build_labels(labels)
     src = _resolve_name(ctx.settings, file_name)

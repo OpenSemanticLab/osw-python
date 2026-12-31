@@ -797,7 +797,8 @@ def test_upload_file_honors_name_and_no_overwrite(
     )
 
     assert result.exit_code == 0, result.stderr
-    assert captured["name"] == "renamed.png"
+    assert captured["name"] == "photo.png"
+    assert wf.name == "renamed.png"
     assert captured["kwargs"] == {"overwrite": OverwriteOptions.false}
 
 
@@ -1303,7 +1304,7 @@ def test_upload_name_and_osw_id_file_name(
 
     assert kwargs["title"] == OSW_ID_TXT
     assert kwargs["namespace"] == "File"
-    assert kwargs["name"] == "My_textfile"
+    assert "name" not in kwargs  # the controller derives the default name
     assert str(kwargs["uuid"]) == "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
 
 

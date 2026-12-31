@@ -450,6 +450,10 @@ class DownloadFileResult(FileResult, LocalFileController):
     """A specific result object to describe the result of downloading a file from an
     OSL instance."""
 
+    # A result object, not a controller: keep it out of the oold controller
+    # registry, or get_file_controller returns it for every LocalFile.
+    __oold_register__ = False
+
     url_or_title: str
     """The URL or full page title of the WikiFile page to download the file from."""
     target_dir: Optional[Union[str, Path]] = None
@@ -641,6 +645,10 @@ def osw_download_file(
 class UploadFileResult(FileResult, WikiFileController):
     """A specific result object to describe the result of uploading a file to an
     OSL instance."""
+
+    # A result object, not a controller: keep it out of the oold controller
+    # registry, or get_file_controller returns it for every WikiFile.
+    __oold_register__ = False
 
     source: Union[LocalFileController, WikiFileController, str, Path, IO]
     """The source of the file to be uploaded."""

@@ -39,15 +39,28 @@ under the `osw_id` form.
 
 `osw file upload` reads the local file name to find the target page. A name of
 the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and stores
-`<name>` as the name of the file. The default label is `<name><suffixes>`, for
-example `My_textfile.txt`. A name of the form `<OSW-ID><suffixes>` goes to the
-page of that OSW-ID. A missing page is created with the file name as its name.
+the PascalCase of `<name><suffixes>` as the name of a new page, for example
+`MyTextfileTxt`. The default label is `<name><suffixes>`, for example
+`My_textfile.txt`. A name of the form `<OSW-ID><suffixes>` goes to the
+page of that OSW-ID. A missing page is created with the PascalCase file name as its name.
 An existing page keeps its stored name and label, so a file downloaded with
 `--filename-mode osw_id` uploads back with `--overwrite` alone. Any other name,
 for example `photo.png`, creates a new page with a new OSW-ID. `--target-title`
 and `--name` override what the file name gives.
 
-The stored name is the file name without its last extension, for example photo.png is stored as photo.
+`--name` is the machine-readable name and is stored exactly as given. It never
+sets the suffix: a new page takes the suffix from the local file name, an
+existing page from its title. Without `--name` a new page stores the PascalCase
+file name with its suffix, for example `ReUse Mainpage.png` is stored as
+`ReuseMainpagePng` and `photo.png` as `PhotoPng`. An existing page keeps its stored name, with one exception: with
+`--overwrite-meta` and a real file name (the local file name, or the `<name>`
+part of `<name>_<OSW-ID><suffixes>`) and no `--name`, the name is replaced by
+the PascalCase of that file name with its suffix. A file named `<OSW-ID><suffixes>`
+carries no name, so the stored name stays, also with `--overwrite-meta`.
+
+One uuid belongs to one page. A new page whose OSW-ID is already held by
+another page, for example `x_<OSW-ID>.csv` while `File:<OSW-ID>.txt`
+exists, is refused before anything is uploaded.
 
 Commands are grouped by subject:
 
@@ -138,7 +151,14 @@ title, for example a `.png` file for the page `File:OSWabc.bmp`, is refused
 whatever `--overwrite-meta` says. The comparison ignores case, so `.BMP` matches
 `.bmp`. A new page is not checked.
 
-The label of a new upload defaults to the file name, for example `photo.png`.
+The label of a new upload defaults to the file name with its suffix, for
+example `ReUse Mainpage.png`. For `<name>_<OSW-ID><suffixes>` it is
+`<name><suffixes>`. A given label whose last dot segment has 1 to 10 letters or
+digits and at least one letter has a
+suffix, and that suffix must match the file suffix for a new page or the page
+title suffix for an existing page, ignoring case. `Foto`, `Version 2.1`, `Dr. Smith`,
+`Fig. 3 overview` and `e.g. sample` have
+no suffix and are accepted; `Foto.jpg` for a `.png` file is refused.
 
 `--label VALUE` sets the label instead. It works on `osw file upload` and
 `osw file write` and can be repeated, once per language. `VALUE` is `LANG=TEXT`

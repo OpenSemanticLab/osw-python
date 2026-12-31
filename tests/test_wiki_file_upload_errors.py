@@ -178,3 +178,18 @@ def test_warned_upload_reports_the_warnings():
         assert_upload_success(result, "a.png", "wiki.example.org")
 
     assert "badfilename" in str(exc_info.value)
+
+
+def test_identical_bytes_name_the_cause_and_the_alternative():
+    site = _fake_site()
+
+    with pytest.raises(ValueError) as exc_info:
+        reraise_upload_error(
+            _api_error("fileexists-no-change"), site, "OSW123.txt", ".txt"
+        )
+
+    message = str(exc_info.value)
+    assert "OSW123.txt" in message
+    assert "identical" in message
+    # guides to storing the WikiFile entity without the upload
+    assert "jsondata" in message

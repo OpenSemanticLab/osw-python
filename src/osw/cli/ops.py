@@ -143,16 +143,24 @@ def upload_file(
     ``source_path`` is a path on the local disk. ``target_title`` is an
     optional full ``File:`` page title. Without it the file name decides the
     page: ``<name>_<OSW-ID><suffixes>`` goes to the page of that OSW-ID and
-    stores ``<name>``; ``<OSW-ID><suffixes>`` goes to the page of that OSW-ID
+    uses ``<name><suffixes>`` for the default name and label; ``<OSW-ID><suffixes>`` goes to the page of that OSW-ID
     (created when it does not exist, named after the file; an existing
     page keeps its stored name); any other name
-    creates a page with a new OSW-ID. ``name`` sets the stored name and wins
-    over the file name. On an existing page, the upload is refused unless
+    creates a page with a new OSW-ID. ``name`` is the machine-readable name,
+    stored exactly as given. It never sets the suffix, which comes from the
+    file name for a new page and from the page title for an existing one.
+    Without it a new page gets the PascalCase file name with its suffix, for
+    example ``ReUse Mainpage.png`` is stored as ``ReuseMainpagePng``, and an
+    existing page keeps its name, except that ``overwrite_meta`` with a real
+    file name (not an OSW-ID alone) and no name replaces it by the PascalCase
+    file name. A file with another suffix than the page of
+    its OSW-ID is refused. On an existing page, the upload is refused unless
     ``overwrite`` is true (default false). ``overwrite_meta`` (default false)
     decides whether the name and label are replaced: with ``overwrite=true``
     and ``overwrite_meta`` false the stored name and label are kept and the
     upload is refused when the name would change or a given label differs.
-    ``labels`` replaces the default label (the file name). The page keeps its
+    ``labels`` replaces the default label (the file name with its suffix, for
+    ``<name>_<OSW-ID><suffixes>`` it is ``<name><suffixes>``). A label has a suffix only if its last dot segment has 1 to 10 letters or digits and at least one letter; it must then match the suffix of the file. The page keeps its
     uuid. Records the created page in the provenance ledger.
     """
     label_models = build_labels(labels)

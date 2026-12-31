@@ -231,19 +231,26 @@ def write_file_text(
 ) -> dict:
     """Write text content to a wiki file page, creating or overwriting it.
 
-    ``title`` is a full ``File:`` page title. ``name`` sets the uploaded
-    file's base name (defaults to the bare filename portion of ``title``).
+    ``title`` is a full ``File:`` page title. ``name`` is the
+    machine-readable name stored on the page, exactly as given; it never sets
+    the suffix, which comes from ``title``. Without it a new page gets the
+    PascalCase file name of ``title`` with its suffix, and an existing page
+    keeps its name, except that overwrite_meta=true with a file name that is
+    not an OSW-ID alone replaces it by the PascalCase file name. A new title is refused while another page holds the same
+    uuid.
     On an existing page the write is refused unless overwrite=true (default
     false). overwrite_meta is false by default: with overwrite=true the stored
     name and label are kept and the write is refused when the name would change
     or a given label differs; overwrite_meta=true replaces them. labels is a list of objects with text and lang
-    (default en); it replaces the default label (the file name). Records the
+    (default en); it replaces the default label (the file name with its suffix; a label has a suffix only if its last dot segment has 1 to 10 letters or digits and a letter, and it must then match the file suffix). Records the
     page in the provenance ledger.
     """
     label_models = build_labels(labels)
     wf = _file_controller(ctx, title)
     stream = BytesIO(content.encode("utf-8"))
-    stream.name = name or title_from_full_title(title)
+    stream.name = title_from_full_title(title)
+    if name is not None:
+        wf.name = name
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
     if label_models:
@@ -277,14 +284,18 @@ def upload_file_content(
     Use this for binary content an MCP client already holds in memory. For
     text, use write_file_text. For a large local file, use
     upload_file_from_dir (available when the operator configured
-    OSW_FILES_DIR). ``title`` is a full ``File:`` page title. ``name`` sets
-    the uploaded file's base name (defaults to the bare filename portion of
-    ``title``). The base64 text must not contain line breaks. The decoded size is limited by OSW_MAX_FILE_BYTES. On an
+    OSW_FILES_DIR). ``title`` is a full ``File:`` page title. ``name`` is
+    the machine-readable name stored on the page, exactly as given; it never
+    sets the suffix, which comes from ``title``. Without it a new page gets the
+    PascalCase file name of ``title`` with its suffix, and an existing page
+    keeps its name, except that overwrite_meta=true with a file name that is
+    not an OSW-ID alone replaces it by the PascalCase file name. A new title is refused while another page holds the same
+    uuid. The base64 text must not contain line breaks. The decoded size is limited by OSW_MAX_FILE_BYTES. On an
     existing page the upload is refused unless overwrite=true (default false).
     overwrite_meta is false by default: with overwrite=true the stored name and
     label are kept and the upload is refused when the name would change or a
     given label differs; overwrite_meta=true replaces them. labels is a list of objects with text and lang (default en); it
-    replaces the default label (the file name). Records the page in the
+    replaces the default label (the file name with its suffix; a label has a suffix only if its last dot segment has 1 to 10 letters or digits and a letter, and it must then match the file suffix). Records the page in the
     provenance ledger.
     """
     label_models = build_labels(labels)
@@ -305,7 +316,9 @@ def upload_file_content(
         )
     wf = _file_controller(ctx, title)
     stream = BytesIO(data)
-    stream.name = name or title_from_full_title(title)
+    stream.name = title_from_full_title(title)
+    if name is not None:
+        wf.name = name
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
     if label_models:

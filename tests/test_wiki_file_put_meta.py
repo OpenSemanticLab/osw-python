@@ -28,6 +28,8 @@ def _fake_osw(page_exists=False):
     page.get_slot_content.return_value = None
     fake.site.get_page.return_value.pages = [page]
     fake.mw_site.upload.return_value = {"result": "Success"}
+    # no other page holds the uuid, unless a test says so
+    fake.site.semantic_search.return_value = []
     return fake
 
 
@@ -313,7 +315,7 @@ def _mcp_upload(fake, **kwargs):
     )
     content = base64.b64encode(b"data").decode("ascii")
     return bind(REGISTRY["upload_file_content"], ctx)(
-        "File:old_name.txt", content, name="new_name.txt", overwrite=True, **kwargs
+        "File:old_name.txt", content, name="new_name", overwrite=True, **kwargs
     )
 
 
@@ -335,7 +337,7 @@ def test_cli_and_mcp_refuse_a_metadata_conflict_the_same_way(
             "File:old_name.txt",
             "--overwrite",
             "--name",
-            "new_name.txt",
+            "new_name",
             "--no-overwrite-meta",
         ],
     )
@@ -382,6 +384,8 @@ def test_cli_and_mcp_keep_the_uuid_when_replacing_metadata(
             "File:old_name.txt",
             "--overwrite",
             "--overwrite-meta",
+            "--name",
+            "new_name",
         ],
     )
     assert cli.exit_code == 0, cli.stderr
@@ -420,7 +424,11 @@ def test_upload_from_dir_refusal_names_no_absolute_path(monkeypatch, tmp_path):
     )
 
     result = bind(REGISTRY["upload_file_from_dir"], ctx)(
-        "new_name.txt", title="File:old_name.txt", overwrite=True, overwrite_meta=False
+        "new_name.txt",
+        title="File:old_name.txt",
+        name="new_name",
+        overwrite=True,
+        overwrite_meta=False,
     )
 
     assert "overwrite_meta=true" in str(result)
@@ -871,7 +879,7 @@ def test_suffix_comparison_ignores_case():
     assert _calls(fake) == (1, 1)
 
 
-def test_cli_and_mcp_refuse_a_suffix_mismatch_the_same_way(
+def test_cli_refuses_a_suffix_mismatch_and_mcp_takes_the_suffix_from_the_title(
     monkeypatch, cli_env, tmp_path
 ):
     src = tmp_path / "src" / "photo.png"
@@ -905,10 +913,12 @@ def test_cli_and_mcp_refuse_a_suffix_mismatch_the_same_way(
     )
 
     assert cli.exit_code == 3, cli.stderr
-    assert mcp["type"] == "ValidationError"
-    assert mcp["error"] in cli_message
-    assert "must match" in mcp["error"]
-    assert _calls(fake) == (0, 0)
+    assert "ValidationError" in cli.stderr
+    assert "must match" in cli_message
+    # a name never sets the suffix, so the title's suffix is kept
+    assert "error" not in mcp, mcp
+    assert fake.mw_site.upload.call_args.kwargs["filename"] == "old_name.txt"
+    assert _stored(fake).name == "photo.png"
     assert str(tmp_path) not in str(mcp)
 
 
@@ -925,3 +935,187 @@ def test_cli_file_commands_build_and_show_the_label_option(command):
     text = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
     assert "--label" in text
     assert "[LANG=]TEXT" in text
+
+
+# -- one uuid, one File page ------------------------------------------------------
+
+UUID_OSW_ID = "OSW02a0e8a917594129b3b8f2f48e2c3f7f"
+UUID_OF_OSW_ID = "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
+
+
+def _fake_osw_txt_holds_uuid():
+    """No page '<OSW-ID>.csv' yet, but File:<OSW-ID>.txt holds the uuid."""
+    fake = _fake_osw_with_stored(None, page_exists=False)
+    fake.site.semantic_search.return_value = [f"File:{UUID_OSW_ID}.txt"]
+    return fake
+
+
+@pytest.mark.parametrize("overwrite", [TRUE, FALSE])
+def test_a_new_title_is_refused_while_another_page_holds_the_uuid(overwrite):
+    fake = _fake_osw_txt_holds_uuid()
+    wf = _controller(fake, title=f"{UUID_OSW_ID}.csv")
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        wf.put(_stream("data.csv"), overwrite=overwrite)
+
+    assert f"File:{UUID_OSW_ID}.txt" in str(exc_info.value)
+    assert _calls(fake) == (0, 0)
+
+
+def test_mcp_upload_to_a_new_title_is_refused_while_another_page_holds_the_uuid(
+    monkeypatch,
+):
+    fake = _cli_fake(monkeypatch, None, page_exists=False)
+    fake.site.semantic_search.return_value = [f"File:{UUID_OSW_ID}.txt"]
+    content = base64.b64encode(b"data").decode("ascii")
+
+    result = bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        f"File:{UUID_OSW_ID}.csv", content, overwrite=True
+    )
+
+    assert "error" in result, result
+    assert result["type"] == "ValidationError"
+    assert f"File:{UUID_OSW_ID}.txt" in result["error"]
+    assert _calls(fake) == (0, 0)
+
+
+# -- name never carries the suffix --------------------------------------------------
+
+
+def test_mcp_upload_stores_the_given_name_and_keeps_the_page_suffix(monkeypatch):
+    fake = _cli_fake(monkeypatch, None, page_exists=False)
+    content = base64.b64encode(b"data").decode("ascii")
+
+    result = bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        f"File:{UUID_OSW_ID}.png", content, name="Photo"
+    )
+
+    assert "error" not in result, result
+    assert _stored(fake).name == "Photo"
+
+
+def _put_label(fake, label, **kwargs):
+    wf = _controller(fake, title="plain.png")
+    wf.put(
+        _stream("photo.png"),
+        overwrite=kwargs.pop("overwrite", FALSE),
+        label=[model.Label(text=label)],
+        **kwargs,
+    )
+
+
+def test_a_new_upload_refuses_a_label_with_another_suffix():
+    fake = _fake_osw()
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        _put_label(fake, "Foto.jpg")
+
+    message = str(exc_info.value)
+    assert "label" in message and "suffix" in message
+    assert _calls(fake) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Foto",
+        "Version 2.1",
+        "Foto.png",
+        "Dr. Smith",
+        "Fig. 3 overview",
+        "e.g. sample",
+    ],
+)
+def test_a_new_upload_accepts_a_label_without_the_suffix_or_with_it(label):
+    fake = _fake_osw()
+
+    _put_label(fake, label)
+
+    assert _calls(fake) == (1, 1)
+
+
+def test_an_existing_page_refuses_a_label_with_another_suffix():
+    fake = _fake_osw_with_stored(_stored_jsondata())
+    wf = _controller(fake, title=f"{UUID_OSW_ID}.png")
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        wf.put(
+            _stream("photo.png"),
+            overwrite=TRUE,
+            overwrite_meta=True,
+            label=[model.Label(text="Foto.jpg")],
+        )
+
+    assert "label" in str(exc_info.value)
+    assert _calls(fake) == (0, 0)
+
+
+# -- an existing page does not drift its name --------------------------------------
+
+
+def _mcp_upload_osw_id_only(fake):
+    content = base64.b64encode(b"data").decode("ascii")
+    return bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        f"File:{UUID_OSW_ID}.txt", content, overwrite=True, overwrite_meta=True
+    )
+
+
+def test_mcp_osw_id_only_title_keeps_the_stored_name_with_overwrite_meta(
+    monkeypatch,
+):
+    stored_name = "report_v1.2"
+    fake = _cli_fake(monkeypatch, _stored_jsondata(name=stored_name))
+
+    result = _mcp_upload_osw_id_only(fake)
+
+    assert "error" not in result, result
+    assert _stored(fake).name == stored_name
+    # a second upload starts from what the first one stored
+    again = _cli_fake(monkeypatch, _stored_jsondata(name=_stored(fake).name))
+
+    result = _mcp_upload_osw_id_only(again)
+
+    assert "error" not in result, result
+    assert _stored(again).name == stored_name
+
+
+def test_cli_name_and_osw_id_file_replaces_the_name_with_overwrite_meta(
+    monkeypatch, cli_env, tmp_path
+):
+    src = tmp_path / "src" / f"x_{UUID_OSW_ID}.txt"
+    src.parent.mkdir()
+    src.write_bytes(b"data")
+    fake = _cli_fake(monkeypatch, _stored_jsondata(name="old_name"))
+
+    cli = CliRunner(mix_stderr=False).invoke(
+        app,
+        ["file", "upload", str(src), "--overwrite", "--overwrite-meta"],
+    )
+
+    assert cli.exit_code == 0, cli.stderr
+    assert _stored(fake).name == "XTxt"
+
+
+def test_express_upload_to_a_new_title_is_refused_while_another_page_holds_the_uuid(
+    tmp_path,
+):
+    from osw.express import OswExpress, UploadFileResult
+
+    src = tmp_path / "data.csv"
+    src.write_bytes(b"a,b")
+    fake = _fake_osw_txt_holds_uuid()
+    # a session the model accepts, with the calls going to the recording fake
+    express = OswExpress.construct()
+    for attr in ("site", "mw_site", "store_entity"):
+        express.__dict__[attr] = getattr(fake, attr)
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        UploadFileResult(
+            source=src,
+            url_or_title=f"File:{UUID_OSW_ID}.csv",
+            osw_express=express,
+            overwrite=OverwriteOptions.true,
+        )
+
+    assert f"File:{UUID_OSW_ID}.txt" in str(exc_info.value)
+    assert _calls(fake) == (0, 0)

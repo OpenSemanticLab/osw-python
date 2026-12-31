@@ -299,7 +299,8 @@ host path.
   OSW-ID alone as file name or title carries no name, so the stored name stays,
   also with `overwrite_meta=true`.
 
-  A given label
+  One uuid belongs to one page. A new title whose OSW-ID is already held
+  by another page (any namespace) is refused before anything is uploaded. A given label
   has a suffix only if its last dot segment has 1 to 10 letters or digits and at
   least one letter. That suffix must match the
   file suffix (new page) or the page title suffix (existing page), ignoring

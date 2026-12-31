@@ -58,6 +58,10 @@ part of `<name>_<OSW-ID><suffixes>`) and no `--name`, the name is replaced by
 the PascalCase of that file name with its suffix. A file named `<OSW-ID><suffixes>`
 carries no name, so the stored name stays, also with `--overwrite-meta`.
 
+One uuid belongs to one page. A new page whose OSW-ID is already held by
+another page, for example `x_<OSW-ID>.csv` while `File:<OSW-ID>.txt`
+exists, is refused before anything is uploaded.
+
 Commands are grouped by subject:
 
 | Group | Commands |

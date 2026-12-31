@@ -243,6 +243,29 @@ def _upload_as(tmp_path, fake, file_name, name=None, title=None, **kwargs):
     return wf
 
 
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_another_suffix_for_an_osw_id_is_refused(tmp_path, overwrite):
+    from osw.service import errors
+
+    fake = _fake_txt_page()
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        _upload_as(tmp_path, fake, f"x_{OSW_ID}.csv", overwrite=overwrite)
+
+    assert f"File:{OSW_ID}.txt" in str(exc_info.value)
+    assert not fake.mw_site.upload.called
+    assert not fake.store_entity.called
+
+
+def test_the_same_suffix_for_an_osw_id_still_updates_the_page(tmp_path):
+    fake = _fake_txt_page(name="XTxt")
+
+    _upload_as(tmp_path, fake, f"x_{OSW_ID}.txt", overwrite=True)
+
+    assert fake.mw_site.upload.call_args.kwargs["filename"] == f"{OSW_ID}.txt"
+    assert fake.store_entity.called
+
+
 def test_a_name_replaces_the_stored_name_and_the_title_keeps_its_suffix(tmp_path):
     fake = _fake_txt_page()
 

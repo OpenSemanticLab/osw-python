@@ -28,6 +28,8 @@ def _fake_osw(page_exists=False):
     page.get_slot_content.return_value = None
     fake.site.get_page.return_value.pages = [page]
     fake.mw_site.upload.return_value = {"result": "Success"}
+    # no other page holds the uuid, unless a test says so
+    fake.site.semantic_search.return_value = []
     return fake
 
 
@@ -940,6 +942,43 @@ def test_cli_file_commands_build_and_show_the_label_option(command):
 UUID_OSW_ID = "OSW02a0e8a917594129b3b8f2f48e2c3f7f"
 UUID_OF_OSW_ID = "02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f"
 
+
+def _fake_osw_txt_holds_uuid():
+    """No page '<OSW-ID>.csv' yet, but File:<OSW-ID>.txt holds the uuid."""
+    fake = _fake_osw_with_stored(None, page_exists=False)
+    fake.site.semantic_search.return_value = [f"File:{UUID_OSW_ID}.txt"]
+    return fake
+
+
+@pytest.mark.parametrize("overwrite", [TRUE, FALSE])
+def test_a_new_title_is_refused_while_another_page_holds_the_uuid(overwrite):
+    fake = _fake_osw_txt_holds_uuid()
+    wf = _controller(fake, title=f"{UUID_OSW_ID}.csv")
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        wf.put(_stream("data.csv"), overwrite=overwrite)
+
+    assert f"File:{UUID_OSW_ID}.txt" in str(exc_info.value)
+    assert _calls(fake) == (0, 0)
+
+
+def test_mcp_upload_to_a_new_title_is_refused_while_another_page_holds_the_uuid(
+    monkeypatch,
+):
+    fake = _cli_fake(monkeypatch, None, page_exists=False)
+    fake.site.semantic_search.return_value = [f"File:{UUID_OSW_ID}.txt"]
+    content = base64.b64encode(b"data").decode("ascii")
+
+    result = bind(REGISTRY["upload_file_content"], _mcp_ctx(fake))(
+        f"File:{UUID_OSW_ID}.csv", content, overwrite=True
+    )
+
+    assert "error" in result, result
+    assert result["type"] == "ValidationError"
+    assert f"File:{UUID_OSW_ID}.txt" in result["error"]
+    assert _calls(fake) == (0, 0)
+
+
 # -- name never carries the suffix --------------------------------------------------
 
 
@@ -1055,3 +1094,28 @@ def test_cli_name_and_osw_id_file_replaces_the_name_with_overwrite_meta(
 
     assert cli.exit_code == 0, cli.stderr
     assert _stored(fake).name == "XTxt"
+
+
+def test_express_upload_to_a_new_title_is_refused_while_another_page_holds_the_uuid(
+    tmp_path,
+):
+    from osw.express import OswExpress, UploadFileResult
+
+    src = tmp_path / "data.csv"
+    src.write_bytes(b"a,b")
+    fake = _fake_osw_txt_holds_uuid()
+    # a session the model accepts, with the calls going to the recording fake
+    express = OswExpress.construct()
+    for attr in ("site", "mw_site", "store_entity"):
+        express.__dict__[attr] = getattr(fake, attr)
+
+    with pytest.raises(errors.ValidationError) as exc_info:
+        UploadFileResult(
+            source=src,
+            url_or_title=f"File:{UUID_OSW_ID}.csv",
+            osw_express=express,
+            overwrite=OverwriteOptions.true,
+        )
+
+    assert f"File:{UUID_OSW_ID}.txt" in str(exc_info.value)
+    assert _calls(fake) == (0, 0)

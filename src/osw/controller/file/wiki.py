@@ -423,6 +423,10 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 wf_params["uuid"] = get_uuid_from_osw_id(self.title)
             except ValueError:
                 pass  # not an OSW-ID: keep the generated uuid
+        if not page_existed:
+            self._refuse_uuid_held_elsewhere(
+                wf_params.get("uuid", self.uuid), full_title, self.title
+            )
         if page_existed:
             # Also when metadata is kept: the entity already carries the stored
             # name and label, so this only writes the values the page lacks.
@@ -451,6 +455,34 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 namespace=self.namespace,
                 **store_params_for_upload(se_params, page_existed),
             )
+        )
+
+    def _refuse_uuid_held_elsewhere(self, uuid, full_title: str, title: str) -> None:
+        """Raise when another page already holds the uuid a new page would get.
+
+        One uuid belongs to one page. Called before anything is uploaded.
+        """
+
+        def normalize(page_title: str) -> str:
+            # MediaWiki: '_' equals ' ' and the first character is case-insensitive
+            namespace, _sep, name = page_title.replace("_", " ").partition(":")
+            return f"{namespace}:{name[:1].upper()}{name[1:]}"
+
+        own = normalize(full_title)
+        others = [
+            hit
+            for hit in self.osw.site.semantic_search(f"[[HasUuid::{uuid!s}]]")
+            if normalize(hit) != own
+        ]
+        if not others:
+            return
+        suffix = "." + title.split(".")[-1] if "." in title else ""
+        raise errors.ValidationError(
+            f"'{full_title}' would be a new page with the uuid {uuid}, which "
+            f"'{others[0]}' already holds. One uuid belongs to one page, so "
+            f"a file with the suffix '{suffix}' cannot get its own page. "
+            "Nothing was uploaded. Upload a file with the suffix of the existing "
+            "page, or use another OSW-ID."
         )
 
     def _keep_stored_meta(

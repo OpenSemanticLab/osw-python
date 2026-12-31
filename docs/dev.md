@@ -62,6 +62,9 @@ excluded by default:
     uv run python -m pytest --cov --cov-config=pyproject.toml --cov-report=xml
     ```
 
+Modules that must be kept in step with other code are listed in `AGENTS.md` at
+the repository root. Check that list when you change an operation or its result.
+
 ### Integration tests
 
 Integration tests run against a live wiki and need credentials; tests

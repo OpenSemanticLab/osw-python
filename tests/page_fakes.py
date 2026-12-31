@@ -6,12 +6,13 @@
 
 import copy
 import re
+import threading
 from unittest.mock import MagicMock
 
 from osw.service import errors
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
-from osw.wtsite import SLOTS, WtPage
+from osw.wtsite import SLOTS, WtPage, WtSite
 
 SRC = "a.example.invalid"
 DST = "b.example.invalid"
@@ -104,6 +105,13 @@ class FakeSite:
         result = MagicMock()
         result.pages = [FakePage(self, t) for t in param.titles]
         return result
+
+    def read_page_package(self, param):
+        """The real offline reader, as this fake has no connection to a wiki."""
+        reader = WtSite.__new__(WtSite)
+        reader._session_lock = threading.RLock()
+        reader._site = self.mw_site
+        return reader.read_page_package(param)
 
 
 def make_ctx(site, **settings):

@@ -1275,3 +1275,16 @@ def test_export_templates_ignore_items_and_other_namespaces():
     assert "JsonSchema:X" in result["pages"]
     assert other not in result["pages"]
     assert all(d["title"] != other for d in result["dependencies"])
+
+
+def test_category_parents_keep_non_ascii_characters_in_allof_and_context():
+    class _Page:
+        def get_slot_content(self, slot):
+            if slot != "jsonschema":
+                return None
+            return {
+                "allOf": [{"$ref": "/wiki/Category:Größe?action=raw"}],
+                "@context": ["/wiki/Category:Maß?action=raw"],
+            }
+
+    assert pages._category_parents(_Page()) == ["Category:Größe", "Category:Maß"]

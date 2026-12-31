@@ -21,6 +21,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import re
 import urllib.parse
 from datetime import datetime, timezone
@@ -38,7 +39,6 @@ from osw.model.page_package import (
     PagePackage,
     PagePackageBundle,
     PagePackagePage,
-    PagePackagePageSlot,
     PageTransferDependency,
     PageTransferEnvelope,
     PageTransferSource,
@@ -77,9 +77,6 @@ PAGE_PACKAGE_GUIDANCE = (
 
 # Number of category levels that include_categories follows by default.
 DEFAULT_CATEGORY_DEPTH = 10
-
-# A parent category in a jsonschema: ``/wiki/Category:<name>?action=raw``.
-_CATEGORY_URL = re.compile(r"/wiki/(Category:[^?#\"]+)\?action")
 
 _DEPENDENCY_ATTENTION = frozenset({"exists_differs", "missing", "exists_unchecked"})
 
@@ -187,8 +184,10 @@ def _category_types(page) -> list[str]:
 def _category_parents(page) -> list[str]:
     """The parent categories of ``page``, in order and without duplicates.
 
-    Taken from ``subclass_of`` in the jsondata, from the ``$ref`` of the ``allOf``
-    entries of the jsonschema and from the string entries of its ``@context``.
+    Taken from ``subclass_of`` in the jsondata, and from the ``$ref`` of the
+    ``allOf`` entries and the string entries of ``@context`` in the jsonschema.
+    The URLs in the jsonschema are found with the controller pattern
+    ``Category string with prefix in context and allOf``.
     """
     parents: list[str] = []
     jsondata = page.get_slot_content("jsondata")
@@ -205,32 +204,35 @@ def _category_parents(page) -> list[str]:
             for entry in _as_list(schema.get("allOf"))
         ]
         urls.extend(_as_list(schema.get("@context")))
+        pattern = PATTERNS["Category string with prefix in context and allOf"]
         for url in urls:
-            match = _CATEGORY_URL.search(url) if isinstance(url, str) else None
+            # the pattern needs one character before "/wiki": a quote
+            match = pattern.pattern.search('"' + url) if isinstance(url, str) else None
             if match:
                 parents.append(urllib.parse.unquote(match.group(1)))
     return list(dict.fromkeys(parents))
 
 
 def _property_refs(page) -> list[str]:
-    """The ``Property:`` titles in the ``@context`` of the jsonschema of ``page``."""
+    """The ``Property:`` titles in the ``@context`` of the jsonschema of ``page``.
+
+    The ``@id`` values of the entries are found with the controller pattern
+    ``Property string with prefix and @id``. A plain string value, for example
+    ``"name": "Property:HasName"``, is a reference as well.
+    """
     schema = page.get_slot_content("jsonschema")
     if not isinstance(schema, dict):
         return []
-    found: list[str] = []
-
-    def visit(value: Any) -> None:
-        if isinstance(value, dict):
-            value = value.get("@id")
-        if isinstance(value, str) and value.startswith("Property:"):
-            found.append(value)
-
+    text = json.dumps(_as_list(schema.get("@context")), indent=4, ensure_ascii=False)
+    found = re.findall(
+        PATTERNS["Property string with prefix and @id"].pattern.pattern, text
+    )
     for entry in _as_list(schema.get("@context")):
-        if isinstance(entry, dict):
-            for value in entry.values():
-                visit(value)
-        else:
-            visit(entry)
+        found.extend(
+            v
+            for v in (entry.values() if isinstance(entry, dict) else [entry])
+            if isinstance(v, str) and v.startswith("Property:")
+        )
     return list(dict.fromkeys(found))
 
 
@@ -741,102 +743,56 @@ def save_page_package(
 
 
 # -- load a page package directory ------------------------------------------
-def _content_model_of_file(rel: str, slot: str) -> Optional[str]:
-    """The content model of a slot file: the inverse of ``slot_file_name``.
-
-    The suffix is the content model, except that ``lua`` stands for Scribunto.
-    Without a suffix the default model of the slot is used.
-    """
-    suffix = Path(rel).suffix[1:]
-    if not suffix:
-        return SLOTS.get(slot, {}).get("content_model")
-    return "Scribunto" if suffix == "lua" else suffix
-
-
-def _read_inside(root: Path, rel: str) -> bytes:
-    """The bytes of the file ``rel`` below ``root``.
-
-    Raises ``InvalidInput`` naming ``rel`` when it points outside ``root`` or
-    does not exist; a path is never part of the message.
-    """
-    resolved = root.resolve()
-    candidate = (resolved / rel).resolve()
-    if resolved != candidate and resolved not in candidate.parents:
-        raise errors.InvalidInput(f"'{rel}' points outside the package directory.")
+def _load_json_file(path: Path, rel: str, what: str) -> Any:
     try:
-        return candidate.read_bytes()
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-        raise errors.InvalidInput(
-            f"The package lists '{rel}', which does not exist in the directory."
-        ) from None
-
-
-def _load_json_file(root: Path, rel: str, what: str) -> Any:
-    try:
-        return json.loads(_read_inside(root, rel).decode("utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise errors.InvalidInput(f"'{rel}' ({what}) is not valid JSON: {exc}") from exc
 
 
-def read_package_dir(source: Path) -> PageTransferEnvelope:
+def read_package_dir(site: WtSite, source: Path) -> PageTransferEnvelope:
     """Read a page package directory into a transfer envelope.
 
-    The inverse of :func:`write_package_dir`: reads ``packages.json``, the slot
-    files and the binaries it lists, in file order, and computes the digest of
-    each binary. With a ``transfer.json`` the requested titles, dependencies and
-    origin are taken from it. Without one (a plain page package) every page is a
-    requested page, the origin domain is the host of the package ``baseURL`` and
-    there are no revision ids. Raises ``InvalidInput`` naming the relative path
-    for a file that is missing, unreadable as JSON or outside the directory.
+    The inverse of :func:`write_package_dir`. The reading is done by
+    ``WtSite.read_page_package`` in strict mode, without a request to the wiki:
+    it reads ``packages.json``, the slot files and the binaries it lists, and sets
+    the content model of each slot from the file suffix. This function converts
+    the pages with ``to_package_page``, as :func:`build_envelope` does, and
+    computes the digest of each binary. With a ``transfer.json`` the requested
+    titles, dependencies and origin are taken from it. Without one (a plain page
+    package) every page is a requested page, the origin domain is the host of the
+    package ``baseURL`` and there are no revision ids. Raises ``InvalidInput``
+    naming the relative path for a file that is missing, not valid JSON or
+    outside the directory. A path of the file system is never part of the message.
     """
-    bundle_data = _load_json_file(source, PACKAGES_FILE, "package list")
     try:
-        bundle = PagePackageBundle.parse_obj(bundle_data)
-    except PydanticValidationError as exc:
-        raise errors.InvalidInput(
-            f"'{PACKAGES_FILE}' does not validate: {exc}"
-        ) from exc
-
+        result = site.read_page_package(
+            WtSite.ReadPagePackageParam(storage_path=source, offline=True, strict=True)
+        )
+    except (FileNotFoundError, ValueError, KeyError, PydanticValidationError) as exc:
+        # JSONDecodeError is a ValueError. Strip the directory from its message.
+        message = getattr(exc, "msg", None) or str(exc)
+        message = message.replace(str(source) + os.sep, "").replace(str(source), ".")
+        message = message.replace(os.sep, "/")
+        raise errors.InvalidInput(message) from None
     pages: list[PagePackagePage] = []
-    base_url = ""
-    for package in bundle.packages.values():
-        base_url = base_url or package.baseURL or ""
-        for entry in package.pages:
-            title = _title_of(entry)
-            slot_paths: dict[str, str] = {}
-            if entry.urlPath:
-                slot_paths["main"] = urllib.parse.unquote(entry.urlPath)
-            for slot, value in entry.slots.items():
-                if not value.urlPath:
-                    raise errors.InvalidInput(
-                        f"Slot '{slot}' of '{title}' has no urlPath in '{PACKAGES_FILE}'."
-                    )
-                slot_paths[slot] = urllib.parse.unquote(value.urlPath)
-            slots: dict[str, PagePackagePageSlot] = {}
-            for slot, rel in slot_paths.items():
-                model = _content_model_of_file(rel, slot)
-                if model == "json":
-                    content: Any = _load_json_file(source, rel, f"slot '{slot}'")
-                else:
-                    try:
-                        content = _read_inside(source, rel).decode("utf-8")
-                    except UnicodeDecodeError:
-                        raise errors.InvalidInput(
-                            f"'{rel}' (slot '{slot}') is not UTF-8 text."
-                        ) from None
-                slots[slot] = PagePackagePageSlot(content=content, content_model=model)
-            page = PagePackagePage(
-                name=entry.name, namespace=entry.namespace, slots=slots
-            )
-            if entry.fileURLPath:
-                raw = _read_inside(source, entry.fileURLPath)
-                page.file_content_base64 = base64.b64encode(raw).decode("ascii")
-                page.file_sha256 = _sha256(raw)
-            pages.append(page)
+    for page in result.pages:
+        package_page = page.to_package_page(
+            unknown_namespace_in_main=True, include_label=False
+        )
+        file_path = result.file_paths.get(page.title)
+        if file_path is not None:
+            raw = file_path.read_bytes()
+            package_page.file_content_base64 = base64.b64encode(raw).decode("ascii")
+            package_page.file_sha256 = _sha256(raw)
+        pages.append(package_page)
+    base_url = next(
+        (p.baseURL for p in result.package_bundle.packages.values() if p.baseURL), ""
+    )
 
     transfer_file = source / TRANSFER_FILE
     if transfer_file.is_file():
-        transfer = _load_json_file(source, TRANSFER_FILE, "transfer data")
+        transfer = _load_json_file(transfer_file, TRANSFER_FILE, "transfer data")
         if (
             not isinstance(transfer, dict)
             or transfer.get("format") != TRANSFER_FORMAT
@@ -904,7 +860,7 @@ def load_page_package(
     try:
         if not source.is_dir():
             raise errors.NotFound(f"'{dir_name}' is not a directory.")
-        envelope = read_package_dir(source)
+        envelope = read_package_dir(ctx.osw.site, source)
     except OSError as exc:
         raise _access_error("read", dir_name, exc) from None
     return apply_envelope(

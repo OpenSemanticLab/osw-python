@@ -350,7 +350,7 @@ def load_package_from_dir(
     try:
         if not source.is_dir():
             raise errors.NotFound(f"'{source_dir}' is not a directory.")
-        envelope = read_package_dir(source)
+        envelope = read_package_dir(ctx.osw.site, source)
     except OSError as exc:
         raise _access_error("read", source_dir, exc) from None
     return apply_envelope(

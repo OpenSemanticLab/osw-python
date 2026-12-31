@@ -513,7 +513,7 @@ def test_cli_load_package_missing_directory_is_not_found(monkeypatch, runner, tm
 def test_cli_load_package_wraps_an_os_error(monkeypatch, runner, tmp_path):
     from osw.cli import ops as cli_ops
 
-    def boom(source):
+    def boom(site, source):
         raise PermissionError(13, "denied")
 
     monkeypatch.setattr(cli_ops, "read_package_dir", boom)

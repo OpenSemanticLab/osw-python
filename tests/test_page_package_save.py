@@ -264,7 +264,7 @@ def test_read_package_dir_is_the_inverse_of_write_package_dir(tmp_path):
     )
     pages.write_package_dir(envelope, tmp_path)
 
-    read = pages.read_package_dir(tmp_path)
+    read = pages.read_package_dir(FakeSite(DST), tmp_path)
 
     assert read.titles == [ITEM]
     assert read.dependencies == envelope.dependencies
@@ -416,6 +416,104 @@ def test_read_package_dir_refuses_a_path_outside_the_directory(tmp_path):
     assert target.log == []
 
 
+def _edit_packages(tmp_path, change):
+    packages = tmp_path / "pkg" / "packages.json"
+    data = json.loads(packages.read_text(encoding="utf-8"))
+    (package,) = data["packages"].values()
+    change(package["pages"][0])
+    packages.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_read_package_dir_malformed_slot_json_names_the_relative_path(tmp_path):
+    _save(tmp_path)
+    item_name = ITEM.split(":")[1]
+    rel = f"Item/{item_name}.slot_jsondata.json"
+    (tmp_path / "pkg" / rel).write_text("{not valid json", encoding="utf-8")
+
+    with pytest.raises(errors.InvalidInput) as exc_info:
+        pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
+
+    message = str(exc_info.value)
+    assert rel in message
+    assert str(tmp_path) not in message
+
+
+def test_load_page_package_malformed_slot_json_names_the_relative_path(tmp_path):
+    _save(tmp_path)
+    item_name = ITEM.split(":")[1]
+    rel = f"Item/{item_name}.slot_jsondata.json"
+    (tmp_path / "pkg" / rel).write_text("{not valid json", encoding="utf-8")
+    target = FakeSite(DST)
+
+    with pytest.raises(errors.InvalidInput) as exc_info:
+        _load(tmp_path, target, dry_run=False)
+
+    assert rel in str(exc_info.value)
+    assert str(tmp_path) not in str(exc_info.value)
+    assert target.log == []
+
+
+def test_read_package_dir_slot_without_urlpath_names_slot_and_page(tmp_path):
+    _save(tmp_path)
+    _edit_packages(tmp_path, lambda page: page["slots"].update({"footer": {}}))
+
+    with pytest.raises(errors.InvalidInput) as exc_info:
+        pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
+
+    assert f"Slot 'footer' of '{ITEM}' has no urlPath" in str(exc_info.value)
+
+
+def test_read_package_dir_unknown_namespace_names_the_page(tmp_path):
+    _save(tmp_path)
+    _edit_packages(tmp_path, lambda page: page.update({"namespace": "NS_NOPE"}))
+
+    with pytest.raises(errors.InvalidInput) as exc_info:
+        pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
+
+    message = str(exc_info.value)
+    assert ITEM.split(":")[1] in message and "NS_NOPE" in message
+
+
+@pytest.mark.parametrize("url_path", [None, ""])
+def test_read_package_dir_page_without_main_file_or_slots_has_no_slots(
+    tmp_path, url_path
+):
+    _save(tmp_path)
+
+    def empty(page):
+        page["slots"] = {}
+        page.pop("urlPath", None)
+        if url_path is not None:
+            page["urlPath"] = url_path
+
+    _edit_packages(tmp_path, empty)
+
+    envelope = pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
+
+    assert envelope.pages[-1].slots == {}
+
+
+def test_read_package_dir_packages_json_without_packages_entry(tmp_path):
+    _save(tmp_path)
+    (tmp_path / "pkg" / "packages.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(errors.InvalidInput, match="has no 'packages' entry"):
+        pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
+
+
+def test_read_package_dir_slot_file_not_utf8_names_path_and_slot(tmp_path):
+    _save(tmp_path)
+    item_name = ITEM.split(":")[1]
+    rel = f"Item/{item_name}.slot_jsondata.json"
+    (tmp_path / "pkg" / rel).write_bytes(b"\xff\xfe\x00bad")
+
+    with pytest.raises(errors.InvalidInput) as exc_info:
+        pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
+
+    assert f"'{rel}' (slot 'jsondata') is not UTF-8 text." in str(exc_info.value)
+    assert str(tmp_path) not in str(exc_info.value)
+
+
 def _plain_package(root, base_url="https://plain.example.org/"):
     """A page package as WtPage.dump writes it: two package entries, no transfer.json."""
     (root / "Item").mkdir(parents=True)
@@ -454,7 +552,7 @@ def test_plain_page_package_directory_loads_every_page_as_requested(tmp_path):
     _plain_package(tmp_path / "pkg")
     target = FakeSite(DST)
 
-    envelope = pages.read_package_dir(tmp_path / "pkg")
+    envelope = pages.read_package_dir(FakeSite(DST), tmp_path / "pkg")
     out = _load(tmp_path, target, dry_run=False)
 
     assert envelope.titles == ["Item:OSWA", "Item:OSWB"]
@@ -525,7 +623,7 @@ def test_read_package_dir_keeps_every_content_model(tmp_path):
     envelope = _other_models_envelope()
     pages.write_package_dir(envelope, tmp_path)
 
-    read = pages.read_package_dir(tmp_path)
+    read = pages.read_package_dir(FakeSite(DST), tmp_path)
 
     assert read.pages[-1].slots == envelope.pages[-1].slots
 
@@ -545,7 +643,7 @@ def test_load_package_dir_writes_the_same_as_the_direct_copy(monkeypatch, tmp_pa
     load_target = FakeSite(DST)
     pages.apply_envelope(
         make_ctx(load_target),
-        pages.read_package_dir(tmp_path),
+        pages.read_package_dir(FakeSite(DST), tmp_path),
         overwrite=False,
         dry_run=False,
         tool="t",

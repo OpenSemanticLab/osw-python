@@ -25,6 +25,8 @@ from opensemantic.core.v1 import Category
 
 from osw.core import (
     OSW,
+    SCHEMA_DEF_KEY,
+    SCHEMA_GEN_DEF_KEY,
     collect_category_template_titles,
     reset_generated_jsonld_context,
     strip_root_identity_members,
@@ -121,8 +123,14 @@ def test_store_matches_form_editor_save(monkeypatch, name):
     schema, site = _store_offline(monkeypatch, after["jsondata"], before["jsonschema"])
 
     expected = copy.deepcopy(after["jsonschema"])
+    # the editor of that day removed every root member the generated section
+    # also defines, the narrowed strip keeps them. Compare them with the
+    # generated values rather than with the before state, so a root member that
+    # kept a stale value still fails.
+    generated = schema[SCHEMA_DEF_KEY][SCHEMA_GEN_DEF_KEY]
     for key in ("type", "required"):
-        expected[key] = before["jsonschema"][key]
+        assert schema.pop(key) == generated[key]
+        assert key not in expected
     assert schema == expected
     assert CHARACTERISTIC_TYPE in site.requested
 

@@ -20,6 +20,7 @@ from osw.core import (
     remove_generated_schema_section,
     reset_generated_jsonld_context,
     strip_root_identity_members,
+    strip_root_members_equal_to_generated,
 )
 from tests.schema_harness import (
     GEN_POINTER,
@@ -423,3 +424,110 @@ def test_definitions_section_save_keeps_a_root_override(store):
     assert schema["$defs"]["generated"]["properties"]["step_type"]["title"] == (
         "step_type"
     )
+
+
+# ---------------------------------------------------------------------------
+# strip_root_members_equal_to_generated: the one save into the new layout
+# ---------------------------------------------------------------------------
+
+
+def test_equal_strip_removes_the_root_copy_of_the_template_output():
+    """Before the definitions section layout the templates wrote to the root."""
+    root = {
+        "type": "object",
+        "uuid": "u",
+        "required": ["type", "hand"],
+        "properties": {"type": {"default": ["Category:X"]}, "hand": {"type": "string"}},
+    }
+    generated = {
+        "type": "object",
+        "uuid": "u",
+        "required": ["type"],
+        "properties": {"type": {"default": ["Category:X"]}},
+    }
+
+    assert strip_root_members_equal_to_generated(root, generated) is True
+    assert root == {"required": ["hand"], "properties": {"hand": {"type": "string"}}}
+
+
+def test_equal_strip_keeps_a_value_that_differs():
+    """A differing value cannot be told from a deliberate override."""
+    root = {"properties": {"step_type": {"title": "StepType"}}}
+    generated = {"properties": {"step_type": {"title": "step_type"}}}
+
+    assert strip_root_members_equal_to_generated(root, generated) is False
+    assert root == {"properties": {"step_type": {"title": "StepType"}}}
+
+
+def test_equal_strip_compares_arrays_element_by_element():
+    """The readers union arrays, so a single entry is the unit."""
+    root = {"defaultProperties": ["type", "hand"], "required": ["type"]}
+    generated = {"defaultProperties": ["type"], "required": ["type"]}
+
+    assert strip_root_members_equal_to_generated(root, generated) is True
+    assert root == {"defaultProperties": ["hand"]}
+
+
+def test_equal_strip_skips_the_members_promoted_to_root():
+    root = {"title": "T", "description": "D", "@context": [{"a": "x"}]}
+    generated = {"title": "T", "description": "D", "@context": [{"a": "x"}]}
+
+    assert strip_root_members_equal_to_generated(root, generated) is False
+    assert root["title"] == "T"
+
+
+def test_a_save_into_the_definitions_layout_drops_the_root_copy(store):
+    """The copy is removed once, on the save that creates $defs/generated."""
+    stored = {
+        "title": "hand",
+        "type": "object",
+        "required": ["type", "hand"],
+        "properties": {"gen": {"type": "number"}, "hand": {"type": "string"}},
+    }
+    template = (
+        '{"title": "{{name}}", "type": "object", "required": ["type"],'
+        ' "properties": {"gen": {"type": "number"}}}'
+    )
+
+    schema = store(characteristic(), template, stored)
+
+    assert schema["required"] == ["hand"]
+    assert schema["properties"] == {"hand": {"type": "string"}}
+    assert schema["$defs"]["generated"]["properties"]["gen"] == {"type": "number"}
+
+
+def test_a_later_save_keeps_the_root(store):
+    """With a generated section already present the root is left alone."""
+    stored = {
+        "title": "hand",
+        "allOf": [{"$ref": GEN_POINTER}],
+        "required": ["hand"],
+        "properties": {"gen": {"type": "number"}},
+        "$defs": {"generated": {"properties": {"gen": {"type": "number"}}}},
+    }
+    template = '{"title": "{{name}}", "properties": {"gen": {"type": "number"}}}'
+
+    schema = store(characteristic(), template, stored)
+
+    assert schema["properties"] == {"gen": {"type": "number"}}
+    assert schema["required"] == ["hand"]
+
+
+def test_equal_strip_does_not_take_true_for_one():
+    """JSON-strict like mwjson.util.deepEqual: 1 and true differ in JavaScript."""
+    root = {"x": 1, "y": [1]}
+
+    assert (
+        strip_root_members_equal_to_generated(root, {"x": True, "y": [True]}) is False
+    )
+    assert root == {"x": 1, "y": [1]}
+
+
+def test_strip_keeps_an_allof_entry_with_hand_written_keys():
+    """Review of https://github.com/OpenSemanticLab/osw-python/pull/251: only a
+    bare {"$ref": ...} that the generated section repeats is removed."""
+    parent = "/wiki/Category:Parent?action=raw"
+    root = {"allOf": [{"$ref": parent, "title": "Parent"}, {"$ref": parent}]}
+
+    assert strip_root_identity_members(root, {"allOf": [{"$ref": parent}]}) is True
+    assert root["allOf"] == [{"$ref": parent, "title": "Parent"}]

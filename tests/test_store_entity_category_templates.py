@@ -124,13 +124,15 @@ def test_store_matches_form_editor_save(monkeypatch, name):
 
     expected = copy.deepcopy(after["jsonschema"])
     # the editor of that day removed every root member the generated section
-    # also defines, the narrowed strip keeps them. Compare them with the
-    # generated values rather than with the before state, so a root member that
-    # kept a stale value still fails.
+    # also defines. A schema that already had a generated section keeps them
+    # now, so compare those with the generated values rather than with the
+    # before state. A schema still in the root level layout gets the one time
+    # cleanup and matches the editor again.
     generated = schema[SCHEMA_DEF_KEY][SCHEMA_GEN_DEF_KEY]
-    for key in ("type", "required"):
-        assert schema.pop(key) == generated[key]
-        assert key not in expected
+    if SCHEMA_GEN_DEF_KEY in before["jsonschema"].get(SCHEMA_DEF_KEY, {}):
+        for key in ("type", "required"):
+            assert schema.pop(key) == generated[key]
+            assert key not in expected
     assert schema == expected
     assert CHARACTERISTIC_TYPE in site.requested
 

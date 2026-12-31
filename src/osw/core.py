@@ -411,6 +411,86 @@ def merge_generated_jsonld_context(schema: dict, generated_context: Any) -> None
     schema["@context"] = context_list
 
 
+PROMOTED_TO_ROOT = frozenset({
+    "title",
+    "title*",
+    "description",
+    "description*",
+    "@context",
+    "$defs",
+    "allOf",
+    "$ref",
+    "$comment",
+})
+"""Root members the generation writes on purpose, or that the spec requires there"""
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """Equality of JSON values like mwjson.util.deepEqual: true is not 1."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right)
+        )
+    return left == right
+
+
+def strip_root_members_equal_to_generated(
+    root_schema: dict, generated_schema: dict
+) -> bool:
+    """Removes root members whose value the generated section reproduces.
+
+    For the one save that moves a schema from the root level layout to the
+    definitions section layout. Before that layout the templates wrote their
+    output to the root, so the root holds a copy of it next to the hand written
+    schema. From the next save on that copy overrides $defs/generated, and a
+    template change has no effect.
+
+    Only a value the current templates still produce at the same path is
+    removed, so a deliberate override is kept. Arrays are compared element by
+    element, like the readers merge them: an entry the generated array also
+    holds is removed, the rest stays. A value at a generated path that differs
+    cannot be told from an override and is kept. Modifies root_schema in place
+    and returns True when anything was removed.
+    """
+    removed = False
+
+    def strip(target: dict, generated: dict, is_root: bool) -> None:
+        nonlocal removed
+        for key in list(generated):
+            if (is_root and key in PROMOTED_TO_ROOT) or key not in target:
+                continue
+            value, generated_value = target[key], generated[key]
+            if isinstance(value, dict) and isinstance(generated_value, dict):
+                strip(value, generated_value, False)
+                if not value:
+                    del target[key]
+                    removed = True
+            elif isinstance(value, list) and isinstance(generated_value, list):
+                kept = [
+                    entry
+                    for entry in value
+                    if not any(_json_equal(entry, g) for g in generated_value)
+                ]
+                if len(kept) != len(value):
+                    removed = True
+                    if kept:
+                        target[key] = kept
+                    else:
+                        del target[key]
+            elif _json_equal(value, generated_value):
+                del target[key]
+                removed = True
+
+    strip(root_schema, generated_schema, True)
+    return removed
+
+
 def strip_root_identity_members(root_schema: dict, generated_schema: dict) -> bool:
     """Removes the page identity from the root when the generated section defines it.
 
@@ -455,7 +535,11 @@ def strip_root_identity_members(root_schema: dict, generated_schema: dict) -> bo
         kept = [
             e
             for e in root_schema["allOf"]
-            if not (isinstance(e, dict) and e.get("$ref") in generated_refs)
+            # only a bare {"$ref": ...}: an entry with further keys such as
+            # title or options carries hand-written content
+            if not (
+                isinstance(e, dict) and e.get("$ref") in generated_refs and len(e) == 1
+            )
         ]
         if len(kept) != len(root_schema["allOf"]):
             root_schema["allOf"] = kept
@@ -2760,6 +2844,13 @@ class OSW(BaseModel):
                     )
                     if definitions and isinstance(generated_section, dict):
                         strip_root_identity_members(new_schema, generated_section)
+                        if not had_generated_section:
+                            # the save that moves the schema into the definitions
+                            # section layout: the root still holds a copy of the
+                            # template output, which would override it from now on
+                            strip_root_members_equal_to_generated(
+                                new_schema, generated_section
+                            )
                     page.set_slot_content("jsonschema", new_schema)
             if param.offline is False and not kept_existing:
                 page.edit(

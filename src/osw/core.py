@@ -363,10 +363,13 @@ def apply_generated_jsonld_context(
     generated ones, like every other root member overrides $defs/generated.
 
     The generated prefix, up to and including the first object, is rebuilt from
-    generated_contexts on every save. Without a generated section the schema was
-    never generated in this layout: its first object is manual and is kept, only
-    the leading references are replaced. A string or object @context counts as
-    an array with one entry. Modifies schema in place.
+    generated_contexts on every save. Only a wiki schema reference counts as a
+    generated string, any other string in the prefix, e.g. a hand-written
+    "https://schema.org/", is manual and stays in its place. The new references
+    take the place of the first old one. A reference that the manual part repeats
+    is dropped there. Without a generated section the schema was never generated
+    in this layout: its first object is manual and is kept. A string or object
+    @context counts as an array with one entry. Modifies schema in place.
     """
     existing = schema.get("@context")
     if isinstance(existing, list):
@@ -377,11 +380,24 @@ def apply_generated_jsonld_context(
         (i for i, entry in enumerate(entries) if isinstance(entry, dict)), None
     )
     if first_object is None:
-        manual = []
+        prefix, manual = entries, []
     elif had_generated_section:
-        manual = entries[first_object + 1 :]
+        prefix, manual = entries[:first_object], entries[first_object + 1 :]
+        dropped = set(entries[first_object]) - {
+            key
+            for context in generated_contexts
+            for entry in (context if isinstance(context, list) else [context])
+            if isinstance(entry, dict)
+            for key in entry
+        }
+        if dropped:
+            _logger.warning(
+                "@context mappings in the generated object that no template "
+                f"produces are replaced: {sorted(dropped)}. A manual mapping "
+                "belongs in an object after the first one."
+            )
     else:
-        manual = entries[first_object:]
+        prefix, manual = entries[:first_object], entries[first_object:]
 
     references: List[str] = []
     generated_object: dict = {}
@@ -391,7 +407,24 @@ def apply_generated_jsonld_context(
                 generated_object = merge_deep(generated_object, entry)
             elif entry and entry not in references:
                 references.append(entry)
-    schema["@context"] = [*references, generated_object, *manual]
+
+    rebuilt: List[Any] = []
+    placed = False
+    for entry in prefix:
+        if isinstance(entry, str) and _title_from_schema_ref(entry) is not None:
+            if not placed:
+                rebuilt.extend(references)
+                placed = True
+        else:
+            rebuilt.append(entry)
+    if not placed:
+        rebuilt.extend(references)
+    manual = [
+        entry
+        for entry in manual
+        if not (isinstance(entry, str) and entry in references)
+    ]
+    schema["@context"] = [*rebuilt, generated_object, *manual]
 
 
 def strip_root_members_superseded_by_generated(
@@ -2727,17 +2760,17 @@ class OSW(BaseModel):
                     if definitions:
                         # @context belongs at the root, so it cannot be dropped
                         # together with the generated section and is rebuilt on
-                        # its own. ROOT_LEVEL is left out on purpose: its
+                        # its own, also when no template emits one, so stale
+                        # mappings go. ROOT_LEVEL is left out on purpose: its
                         # templates emit parent references only.
                         generated_contexts = [
                             generated_schema.pop("@context")
                             for generated_schema in generated_schemas.values()
                             if "@context" in generated_schema
                         ]
-                        if generated_contexts:
-                            apply_generated_jsonld_context(
-                                stored_schema, generated_contexts, had_generated_section
-                            )
+                        apply_generated_jsonld_context(
+                            stored_schema, generated_contexts, had_generated_section
+                        )
                     new_schema = aggregate_generated_schemas(
                         AggregateGeneratedSchemasParam(
                             target_schema=stored_schema,

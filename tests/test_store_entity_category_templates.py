@@ -25,6 +25,8 @@ from opensemantic.core.v1 import Category
 
 from osw.core import (
     OSW,
+    SCHEMA_DEF_KEY,
+    SCHEMA_GEN_DEF_KEY,
     collect_category_template_titles,
     strip_root_members_superseded_by_generated,
 )
@@ -128,11 +130,20 @@ def test_store_matches_form_editor_save(monkeypatch, name):
     before_context = before["jsonschema"]["@context"]
     first_before = next(i for i, e in enumerate(before_context) if isinstance(e, dict))
     # without a generated section the first object was manual and is kept
-    if "generated" not in before["jsonschema"].get("$defs", {}):
+    if SCHEMA_GEN_DEF_KEY not in before["jsonschema"].get(SCHEMA_DEF_KEY, {}):
         first_before -= 1
     first_now = next(i for i, e in enumerate(context) if isinstance(e, dict))
-    assert all(isinstance(e, str) for e in context[:first_now])
-    assert context[first_now + 1 :] == before_context[first_before + 1 :]
+    # the editor appended the references, the contract puts them in front: the
+    # same references, in front of the generated object
+    editor_references = {
+        e for e in after["jsonschema"]["@context"] if isinstance(e, str)
+    }
+    assert set(context[:first_now]) == editor_references
+    assert context[first_now + 1 :] == [
+        e
+        for e in before_context[first_before + 1 :]
+        if not (isinstance(e, str) and e in editor_references)
+    ]
 
 
 @pytest.mark.parametrize("name", sorted(PAGES))

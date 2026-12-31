@@ -181,6 +181,67 @@ def test_context_merges_the_contexts_of_several_templates():
     assert schema["@context"] == [PARENT, CHAR, {"a": "x", "b": "y"}]
 
 
+def test_context_keeps_a_hand_written_external_context_in_its_place():
+    """Review of #256: only a wiki schema reference counts as generated."""
+    external = "https://schema.org/"
+
+    schema = {"@context": external}
+    apply_generated_jsonld_context(schema, [[PARENT, {}]], had_generated_section=False)
+    assert schema["@context"] == [external, PARENT, {}]
+
+    schema = {"@context": [CHAR, external, {"a": "x"}]}
+    apply_generated_jsonld_context(
+        schema, [[PARENT, {"a": "y"}]], had_generated_section=True
+    )
+    assert schema["@context"] == [PARENT, external, {"a": "y"}]
+
+
+def test_context_without_any_template_context_drops_the_stale_entries():
+    """Review of #256: the rebuild also runs with no template context."""
+    manual = {"m": "Property:HasM"}
+    schema = {"@context": [CHAR, {"c": "Property:HasC"}, manual]}
+
+    apply_generated_jsonld_context(schema, [], had_generated_section=True)
+
+    assert schema["@context"] == [{}, manual]
+
+
+def test_context_drops_a_reference_the_manual_part_repeats():
+    manual = {"m": "Property:HasM"}
+    schema = {"@context": [PARENT, {}, PARENT, manual]}
+
+    apply_generated_jsonld_context(schema, [[PARENT, {}]], had_generated_section=True)
+
+    assert schema["@context"] == [PARENT, {}, manual]
+
+
+def test_context_warns_about_a_manual_mapping_in_the_first_object(caplog):
+    schema = {"@context": [PARENT, {"a": "x", "mine": "Property:MyX"}]}
+
+    with caplog.at_level("WARNING", logger="osw.core"):
+        apply_generated_jsonld_context(
+            schema, [[PARENT, {"a": "x"}]], had_generated_section=True
+        )
+
+    assert "mine" in caplog.text
+
+
+def test_a_save_without_template_context_drops_stale_mappings(store):
+    """No template emits a context, the old generated mappings still go."""
+    manual = {"m": "Property:HasM"}
+    stored = {
+        "title": "hand",
+        "@context": [CHAR, {"c": "Property:HasC"}, manual],
+        "allOf": [{"$ref": GEN_POINTER}],
+        "$defs": {"generated": {"type": "object"}},
+    }
+    template = '{"title": "{{name}}", "type": "object"}'
+
+    schema = store(characteristic(), template, stored)
+
+    assert schema["@context"] == [{}, manual]
+
+
 @pytest.mark.parametrize(
     "context, had_generated_section, expected",
     [

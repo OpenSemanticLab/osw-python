@@ -2,13 +2,14 @@
 caching OpenSemanticLab specific features are located in osw.core.OSW
 """
 
+import functools
 import json
 import logging
 import os
 import re
 import shutil
 import threading
-import urllib
+import urllib.parse
 import xml.etree.ElementTree as et
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -16,7 +17,7 @@ from io import StringIO
 from pathlib import Path
 from pprint import pformat
 from time import sleep
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import IO, Any, Callable, Dict, List, Optional, Tuple, Union
 
 import mwclient
 import pyld
@@ -545,6 +546,85 @@ class WtSite:
                     return func(self, *args, **kwargs)
 
         return wrapper
+
+    @try_and_renew_token
+    def download_file(self, full_title: str) -> IO:
+        """Open a download stream of the file of the page ``full_title``.
+
+        Downloads through ``api.php?action=download`` over the session of this
+        site. A wiki that denies anonymous reads answers the direct file URL
+        with an HTML error page for a login that is valid for the API only, e.g.
+        a bot password. The direct URL is the fallback when the FileApi
+        extension is not installed or the API request fails. When the API
+        denies the read (``readapidenied``), an ``APIError`` is raised, so the
+        decorator renews the token and, if that does not help, logs in again
+        before the download is retried.
+
+        Parameters
+        ----------
+        full_title
+            The full title of the file page, e.g. "File:OSW123.png"
+
+        Returns
+        -------
+            The raw response stream. The caller reads and closes it.
+        """
+        mw_site = self._site
+        web_api_failed = False
+        file_not_found = False
+        response = None
+        try:
+            url = (
+                f"{mw_site.scheme}://"
+                f"{mw_site.host}"
+                f"{mw_site.path}"
+                "api.php?action=download&format=json&title="
+                + urllib.parse.quote(full_title, safe=":/")
+            )
+            response = mw_site.connection.get(url, stream=True)
+            api_error = response.headers.get("Mediawiki-Api-Error")
+            if api_error is not None:
+                if api_error == "download-notfound":
+                    # File does not exist
+                    file_not_found = True
+                elif api_error == "badvalue":
+                    # Extension FileApi not installed on the server
+                    web_api_failed = True
+                elif api_error == "readapidenied":
+                    # No read permissions on the file: let the caller renew the
+                    # token or log in again
+                    response.close()
+                    raise mwclient.errors.APIError(
+                        "readapidenied",
+                        "Permission denied to download " + full_title,
+                        None,
+                    )
+
+        except mwclient.errors.APIError:
+            raise
+        except Exception:
+            web_api_failed = True
+        if file_not_found:
+            raise Exception("File does not exist: " + full_title)
+        if web_api_failed:
+            # fallback: use direct download
+            url = mw_site.images[full_title.split(":", 1)[-1]].imageinfo["url"]
+            _logger.warning(
+                f"Extension FileApi not installed on the server. Fallback: use "
+                f"direct download from {url}"
+            )
+            response = mw_site.connection.get(url, stream=True)
+
+        if response.status_code != 200:
+            raise Exception(
+                "Download failed. Please note that bot or OAuth logins have in "
+                "general no permission for direct downloads. Error: " + response.text
+            )
+
+        # See https://stackoverflow.com/questions/16694907/
+        #  download-large-file-in-python-with-requests
+        response.raw.read = functools.partial(response.raw.read, decode_content=True)
+        return response.raw
 
     class GetPageParam(OswBaseModel):
         titles: Union[str, List[str]]
@@ -2913,12 +2993,16 @@ class WtPage:
 
         if file_path is not None:
             _logger.info("download " + self.title)
-            file = self.wtSite.mw_site.images[self.title.split(":")[-1]]
-            # The following will return KeyError "url" if the file is not found
-            with open(
-                os.path.join(config.target_dir, *file_path.split("/")), "wb"
-            ) as fd:
-                file.download(fd)
+            # Not mwclient's Image.download(): its direct file URL answers with
+            # an HTML error page for a login that is valid for the API only
+            stream = self.wtSite.download_file(self.title)
+            try:
+                with open(
+                    os.path.join(config.target_dir, *file_path.split("/")), "wb"
+                ) as fd:
+                    shutil.copyfileobj(stream, fd)
+            finally:
+                stream.close()
 
         return package_page
 

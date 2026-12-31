@@ -238,60 +238,7 @@ class WikiFileController(model.WikiFile, RemoteFileController):
 
     def get(self) -> IO:
         self._init()
-        file = self.osw.mw_site.images[self.title]
-        # return file.download() # in-memory - limited by available RAM
-
-        # use web api
-        full_title = f"{self.namespace}:{self.title}"
-        web_api_failed = False
-        file_not_found = False
-        response = None
-        try:
-            url = (
-                f"{self.osw.mw_site.scheme}://"
-                f"{self.osw.mw_site.host}"
-                f"{self.osw.mw_site.path}"
-                f"api.php?action=download&format=json&title={full_title}"
-            )
-            # print("Use web api: ", url)
-            response = self.osw.mw_site.connection.get(url, stream=True)
-            api_error = response.headers.get("Mediawiki-Api-Error")
-            if api_error is not None:
-                if api_error == "download-notfound":
-                    # File does not exist
-                    file_not_found = True
-                elif api_error == "badvalue":
-                    # Extension FileApi not installed on the server
-                    web_api_failed = True
-                elif api_error == "readapidenied":
-                    # no read permissions on file
-                    response.status_code = 403
-
-        except Exception:
-            web_api_failed = True
-        if file_not_found:
-            raise Exception("File does not exist: " + full_title)
-        if web_api_failed:
-            # fallback: use direct download
-            url = file.imageinfo["url"]
-            _logger.warning(
-                f"Extension FileApi not installed on the server. Fallback: use "
-                f"direct download from {url}"
-            )
-            response = self.osw.mw_site.connection.get(url, stream=True)
-
-        if response.status_code != 200:
-            raise Exception(
-                "Download failed. Please note that bot or OAuth logins have in general "
-                "no permission for direct downloads. Error: " + response.text
-            )
-
-        # for chunk in response.iter_content(1024):
-        #    destination.write(chunk)
-        # See https://stackoverflow.com/questions/16694907/
-        #  download-large-file-in-python-with-requests
-        response.raw.read = functools.partial(response.raw.read, decode_content=True)
-        return response.raw
+        return self.osw.site.download_file(f"{self.namespace}:{self.title}")
 
     def get_to(self, other: "FileController"):
         self._init()

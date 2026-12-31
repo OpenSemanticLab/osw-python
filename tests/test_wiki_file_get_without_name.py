@@ -8,10 +8,10 @@ Offline: the session is a placeholder that carries a mocked mwclient site.
 """
 
 from io import BytesIO
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from osw.controller.file.wiki import OSW, WikiFileController
+from tests.wtpage_fakes import make_wtsite
 
 TITLE = "OSW4c9cddaa368a4836b3fb82d3a91913c8.png"
 
@@ -43,7 +43,7 @@ def _title_only_controller(mw_site: MagicMock) -> WikiFileController:
     The session is set after construction, so the controller never connects.
     """
     controller = WikiFileController(osw=None, title=TITLE, namespace="File")
-    controller.osw = OSW.construct(site=SimpleNamespace(mw_site=mw_site))
+    controller.osw = OSW.construct(site=make_wtsite(mw_site))
     return controller
 
 

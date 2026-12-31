@@ -205,7 +205,8 @@ def test_write_file_text_custom_name_and_no_overwrite(wf_factory):
 
     wf = wf_factory.created[-1]
     (stream_arg,), put_kwargs = wf.put.call_args
-    assert stream_arg.name == "renamed.txt"
+    assert stream_arg.name == "OSWabc.txt"  # the title decides the suffix
+    assert wf.name == "renamed.txt"
     assert put_kwargs == {"overwrite": OverwriteOptions.false}
 
 

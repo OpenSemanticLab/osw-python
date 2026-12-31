@@ -20,10 +20,11 @@ from osw.wtsite import WtSite
 class _RenamedFile:
     """Proxy over a file object that allows overriding its ``.name``.
 
-    ``WikiFileController.put()`` derives the upload's suffix/label from
-    ``file.name``, but a real ``open()``-returned file object's ``.name`` (its
-    open-time path) is not a writable attribute. This proxy delegates
-    everything else to the wrapped file object.
+    ``WikiFileController.put()`` derives the upload's suffix and default label
+    from ``file.name``, but a real ``open()``-returned file object's ``.name``
+    (its open-time path) is not a writable attribute. This proxy gives it the
+    bare local file name and delegates everything else to the wrapped file
+    object.
     """
 
     def __init__(self, fh, name: str) -> None:
@@ -75,14 +76,19 @@ def upload_from_file(
 ) -> None:
     """Upload the local file ``src`` through ``wf``.
 
-    ``name`` sets the uploaded file's base name (default: ``src.name``).
+    ``name`` is the machine-readable name stored on the page, exactly as given.
+    It never sets the suffix, which comes from ``src.name`` for a new page and
+    from the page title for an existing one. Without it a new page gets the
+    PascalCase local file name with its suffix.
     ``overwrite`` and ``overwrite_meta`` default to false. ``overwrite_meta`` is
     passed on to ``WikiFileController.put()`` and left out when unset.
     ``labels`` are validated label models (see :func:`osw.service.labels.build_labels`).
     """
     overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
     with open(src, "rb") as fh:
-        stream = _RenamedFile(fh, name or src.name)
+        if name is not None:
+            wf.name = name
+        stream = _RenamedFile(fh, src.name)
         kwargs = {} if overwrite_meta is None else {"overwrite_meta": overwrite_meta}
         if labels:
             kwargs["label"] = labels

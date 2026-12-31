@@ -128,7 +128,8 @@ class UploadPlan:
     controller_kwargs: Dict[str, Any] = field(default_factory=dict)
     """Keyword arguments for the file controller, besides the session"""
     upload_name: Optional[str] = None
-    """The name the upload is made under, None for the local file name"""
+    """The explicit name to store, None for the default name. It never changes
+    the suffix, which the local file name or the page title decides."""
 
 
 def plan_upload(
@@ -147,7 +148,9 @@ def plan_upload(
     title
         an explicit full title of the target page, which wins over the file name
     name
-        an explicit name, which wins over the file name
+        an explicit name, stored exactly as given. Without it a new page gets
+        the PascalCase file name with its suffix, e.g. 'ReUse Mainpage.png'
+        becomes 'ReuseMainpagePng', and an existing page keeps its name.
     page_exists
         takes a full page title and tells whether the page exists. Only called
         for a file name that is an OSW-ID alone, and with an explicit title
@@ -175,13 +178,8 @@ def plan_upload(
         if not title:
             # name and OSW-ID: the page is the one the OSW-ID names
             kwargs["uuid"] = get_uuid(parsed.osw_id_fn)
-        if name is not None:
-            return UploadPlan(kwargs, name)
-        kwargs["name"] = parsed.name
-        # upload as '<name><suffixes>', so the default label holds no OSW-ID
-        return UploadPlan(
-            kwargs, build_target_fn(FilenameMode.name, parsed.osw_id_fn, parsed.name)
-        )
+        # the stored name and the default label come from the controller
+        return UploadPlan(kwargs, name)
     # OSW-ID alone
     if title and page_title != parsed.osw_id_fn:
         return UploadPlan(kwargs, name)
@@ -195,9 +193,6 @@ def plan_upload(
     kept = stored_name(full_title) if name is None and stored_name else None
     if not kept:
         return UploadPlan(kwargs, name)
-    # the existing page of that OSW-ID keeps its name. The upload name only
-    # fills in a label the page does not have yet.
+    # the existing page of that OSW-ID keeps its name
     kwargs["name"] = kept
-    return UploadPlan(
-        kwargs, build_target_fn(FilenameMode.name, parsed.osw_id_fn, kept)
-    )
+    return UploadPlan(kwargs, None)

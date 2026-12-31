@@ -1,6 +1,7 @@
 import functools
 import logging
 import os
+import re
 from typing import IO, Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -13,6 +14,8 @@ from osw.controller.file.base import FileController
 from osw.controller.file.remote import RemoteFileController
 from osw.core import OSW, OverwriteOptions, get_uuid_from_osw_id, model
 from osw.service import errors
+from osw.service.filenames import FilenameMode, build_target_fn, parse_upload_file_name
+from osw.utils.strings import pascal_case
 from osw.utils.wiki import get_namespace, get_title
 from osw.wtsite import WtSite
 
@@ -30,6 +33,32 @@ def format_allowed_extensions(allowed: WtSite.AllowedFileExtensionsResult) -> st
         "Call osw.site.clear_allowed_file_extensions_cache() to re-read the list "
         "if the wiki configuration changed since."
     )
+
+
+_LABEL_SUFFIX = re.compile(r"^[A-Za-z0-9]{1,10}$")
+
+
+def _check_label_suffix(labels, suffix: str, full_title: str) -> None:
+    """Refuse an explicit label whose suffix differs from the file's.
+
+    A label has a suffix when its last dot segment is 1 to 10 letters or
+    digits with at least one letter, so "Foto", "Version 2.1", "Dr. Smith" and
+    "Fig. 3 overview" have none. The comparison ignores case.
+    """
+    for label in labels or []:
+        text = label.text
+        if "." not in text:
+            continue
+        segment = text.rsplit(".", 1)[-1]
+        if not _LABEL_SUFFIX.match(segment) or not any(c.isalpha() for c in segment):
+            continue
+        if "." + segment.lower() != suffix.lower():
+            raise errors.ValidationError(
+                f"The label '{text}' ends in the suffix '.{segment}', which "
+                f"differs from the suffix '{suffix}' of '{full_title}'. A label "
+                "has no suffix or the suffix of the file (the comparison "
+                "ignores case). Nothing was uploaded."
+            )
 
 
 def reraise_upload_error(
@@ -287,20 +316,15 @@ class WikiFileController(model.WikiFile, RemoteFileController):
         # existing page this is the name MediaWiki stores the file under.
         page_title = self.title
         upload_suffix = None
+        file_name = None
         # extract file meta information
         if hasattr(file, "name") and file.name is not None:
-            name = os.path.basename(file.name)
+            file_name = os.path.basename(file.name)
             suffix = ""
-            if "." in name:
-                suffix = "." + name.split(".")[-1]
+            if "." in file_name:
+                suffix = "." + file_name.split(".")[-1]
             upload_suffix = suffix
-            self._init(name, suffix)
-            # put_from() has already replaced the default with the source label,
-            # so a label that still equals the default was never chosen.
-            if kwargs.get("label") is None and self.label == [
-                model.Label(text="Unnamed file")
-            ]:
-                self.label = [model.Label(text=name)]
+            self._init(None, suffix)
 
         # file_page = self.osw._site.get_page(
         #   WtSite.GetPageParam(titles=[file_page_name])
@@ -345,11 +369,50 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                     "ignores case. Nothing was uploaded. Upload a file with the "
                     "same suffix, or use another page title."
                 )
+        label_suffix = upload_suffix if not page_existed else None
+        if label_suffix is None:
+            title_text = page_title or self.title or ""
+            label_suffix = "." + title_text.split(".")[-1] if "." in title_text else ""
+        _check_label_suffix(kwargs.get("label"), label_suffix, full_title)
         # Only an explicit overwrite_meta=true replaces name and label. Unset
         # and false keep them; an existing page only gets this far with
         # overwrite=true.
         keep_meta = overwrite_meta is not True
         stored = page.get_slot_content("jsondata") if page_existed else None
+        stored_file_name = stored.get("name") if isinstance(stored, dict) else None
+        if file_name is not None:
+            # An existing page keeps its stored name unless a name is given. A
+            # new page gets the PascalCase file name with its suffix.
+            parsed = parse_upload_file_name(file_name)
+            # A default name comes from a real file name: the local file name or
+            # the <name> part of <name>_<OSW-ID>. An OSW-ID alone is not one.
+            real_name = file_name
+            if parsed is not None and parsed.name is not None:
+                display = real_name = build_target_fn(
+                    FilenameMode.name, parsed.osw_id_fn, parsed.name
+                )
+            elif parsed is not None and stored_file_name:
+                display = build_target_fn(
+                    FilenameMode.name, parsed.osw_id_fn, stored_file_name
+                )
+            else:
+                display = file_name
+            if self.name is None:
+                id_only = parsed is not None and parsed.name is None
+                if (
+                    stored_file_name
+                    and "name" not in wf_params
+                    and (keep_meta or id_only)
+                ):
+                    self.name = stored_file_name
+                else:
+                    self.name = pascal_case(real_name)
+            # put_from() has already replaced the default with the source label,
+            # so a label that still equals the default was never chosen.
+            if kwargs.get("label") is None and self.label == [
+                model.Label(text="Unnamed file")
+            ]:
+                self.label = [model.Label(text=display)]
         if isinstance(stored, dict) and stored.get("uuid") is not None:
             # The page keeps its identity; store_entity refuses another uuid.
             wf_params["uuid"] = stored["uuid"]
@@ -497,9 +560,6 @@ class WikiFileController(model.WikiFile, RemoteFileController):
 
     def _init(self, name=None, suffix=None):
         self._ensure_session()
-        # set the name attribute to the actual file name, e.g., "image.png"
-        if self.name is None:
-            self.name = name
         if suffix is None:
             # meta is written only at the end of _init, so before that
             # get_title would return the OSW-ID instead of the given title
@@ -510,9 +570,10 @@ class WikiFileController(model.WikiFile, RemoteFileController):
                 suffix = ""
         if self.suffix is None:
             self.suffix = suffix
-        # A controller built from a title alone, as for a download, has no name
-        if self.name is not None:
-            self.name = self.name.removesuffix(self.suffix)
+        # A name that is passed in is stored as given. Only a file name, which
+        # is not a name yet, loses its suffix.
+        if self.name is None and name is not None:
+            self.name = name.removesuffix(self.suffix)
         # Set the title from OSW-ID + suffix, e.g.,
         # "OSWeedfa07ad404421b8622e0099624d254.png"
         if self.title is None:

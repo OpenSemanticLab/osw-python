@@ -235,7 +235,7 @@ host path.
   - The page does not exist: the file is stored and a new entity is written,
     whatever the two flags are. Its uuid is read from the title when the title
     is an OSW-ID, otherwise it is generated. The label defaults to the file
-    name, for example `photo.png`.
+    name with its suffix, for example `photo.png`.
   - The page exists and `overwrite` is not given or false: the upload is
     refused with an error that says to use `overwrite=true`. Before this
     change, `overwrite=false` still replaced the file bytes, so it no longer
@@ -261,7 +261,7 @@ host path.
     `lang` defaults to `en` and the list can hold one entry per language. The
     wiki label model supports `en` and `de`. An empty text, another language
     or the same language twice is refused with a `ValidationError`. `labels`
-    replaces the default label (the file name) and counts as the new label in
+    replaces the default label (the file name with its suffix) and counts as the new label in
     the rules above, so without `overwrite_meta=true` a label that differs from
     the stored one is refused before anything is uploaded.
     Without `overwrite_meta=true` and with no label given, the stored label is kept
@@ -278,15 +278,33 @@ host path.
 
   `upload_file_from_dir` reads the file name to find the target page. A name of
   the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and
-  stores `<name>` as the name of the file. The default label is
-  `<name><suffixes>`, for example `My_textfile.txt`. A name of the form
+  uses the PascalCase of `<name><suffixes>` as the name of a new page, for
+  example `MyTextfileTxt`. The default label is `<name><suffixes>`, for example
+  `My_textfile.txt`. A name of the form
   `<OSW-ID><suffixes>` goes to the page of that OSW-ID. A missing page is
-  created with the file name as its name. An existing page keeps its stored
+  created with the PascalCase file name as its name. An existing page keeps its stored
   name and label, so a file downloaded with `filename_mode=osw_id` uploads back
   with `overwrite=true` alone. Any other name creates a new page with a new
   OSW-ID. The parameters `title` and `name` override what the file name gives.
 
-  The stored name is the file name without its last extension, for example photo.png is stored as photo.
+  `name` is the machine-readable name and is stored exactly as given. It never
+  sets the suffix: a new page takes the suffix from the file name or the given
+  title, an existing page from its title. Without `name` a new page stores the
+  PascalCase file name with its suffix, for example `ReUse Mainpage.png` is
+  stored as `ReuseMainpagePng`. An existing page keeps its stored name, with one
+  exception: with `overwrite_meta=true`, no `name` and a real file name (the
+  file name in `upload_file_from_dir`, the `<name>` part of
+  `<name>_<OSW-ID><suffixes>`, or the file name of a non-OSW-ID `title`) the
+  name is replaced by the PascalCase of that file name with its suffix. An
+  OSW-ID alone as file name or title carries no name, so the stored name stays,
+  also with `overwrite_meta=true`.
+
+  A given label
+  has a suffix only if its last dot segment has 1 to 10 letters or digits and at
+  least one letter. That suffix must match the
+  file suffix (new page) or the page title suffix (existing page), ignoring
+  case. `Foto`, `Version 2.1`, `Dr. Smith`, `Fig. 3 overview` and `e.g. sample` have no
+  suffix and are accepted.
 
 ```json
 "env": {

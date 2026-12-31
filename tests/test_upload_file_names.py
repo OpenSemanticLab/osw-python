@@ -70,24 +70,21 @@ def _no_call(what):
         (f"drawing_{OSW_ID}.drawio.png", "drawing.drawio.png"),
     ],
 )
-def test_plan_uploads_name_and_osw_id_under_the_name(file_name, upload_name):
+def test_plan_uploads_name_and_osw_id_under_the_local_file_name(file_name, upload_name):
     plan = plan_upload(file_name, None, None, _no_call("page_exists"))
 
-    assert plan.upload_name == upload_name
-    assert plan.controller_kwargs["name"] == upload_name.split(".")[0]
+    # no explicit name: the controller derives the default name and label
+    assert plan.upload_name is None
+    assert "name" not in plan.controller_kwargs
 
 
-def test_plan_with_title_uploads_name_and_osw_id_under_the_name():
+def test_plan_with_title_uploads_name_and_osw_id_under_the_local_file_name():
     plan = plan_upload(
         f"My_textfile_{OSW_ID}.txt", "File:OSWx.txt", None, _no_call("page_exists")
     )
 
-    assert plan.upload_name == "My_textfile.txt"
-    assert plan.controller_kwargs == {
-        "title": "OSWx.txt",
-        "namespace": "File",
-        "name": "My_textfile",
-    }
+    assert plan.upload_name is None
+    assert plan.controller_kwargs == {"title": "OSWx.txt", "namespace": "File"}
 
 
 def test_plan_explicit_name_wins_over_the_name_part():
@@ -113,7 +110,7 @@ def test_plan_osw_id_alone_keeps_the_stored_name(title):
 
     assert asked == [f"File:{OSW_ID}.txt"]
     assert plan.controller_kwargs["name"] == "My_textfile"
-    assert plan.upload_name == "My_textfile.txt"
+    assert plan.upload_name is None
     assert "uuid" not in plan.controller_kwargs
 
 
@@ -159,7 +156,7 @@ def _upload(tmp_path, fake, file_name, exists, stored=None, **kwargs):
 def test_new_page_from_name_and_osw_id_gets_a_label_without_the_osw_id(tmp_path):
     entity = _upload(tmp_path, _fake_osw(), f"My_textfile_{OSW_ID}.txt", False)
 
-    assert entity.name == "My_textfile"
+    assert entity.name == "MyTextfileTxt"
     assert [label.text for label in entity.label] == ["My_textfile.txt"]
 
 
@@ -207,3 +204,86 @@ def test_osw_id_alone_reupload_keeps_a_stored_name_with_a_dot(tmp_path):
 
     assert entity.name == "report_v1.2"
     assert [label.text for label in entity.label] == ["Old label"]
+
+
+# -- one uuid, one File page; the name never carries the suffix -----------------
+
+
+def _fake_txt_page(name="old_name"):
+    """File:<OSW-ID>.txt exists and holds the uuid; no other page exists."""
+    from unittest.mock import MagicMock
+
+    txt = f"File:{OSW_ID}.txt"
+    page = MagicMock()
+    page.exists = True
+    page.get_slot_content.return_value = _stored_jsondata(
+        uuid="02a0e8a9-1759-4129-b3b8-f2f48e2c3f7f", name=name
+    )
+    missing = MagicMock()
+    missing.exists = False
+    missing.get_slot_content.return_value = None
+    fake = _fake_osw()
+
+    def get_page(param):
+        result = MagicMock()
+        result.pages = [page if param.titles == [txt] else missing]
+        return result
+
+    fake.site.get_page.side_effect = get_page
+    fake.site.semantic_search.return_value = [txt]
+    return fake
+
+
+def _upload_as(tmp_path, fake, file_name, name=None, title=None, **kwargs):
+    src = tmp_path / file_name
+    src.write_bytes(b"data")
+    plan = plan_upload(file_name, title, name, lambda full: True, lambda f: None)
+    wf = _controller(fake, **plan.controller_kwargs)
+    upload_from_file(wf, src, plan.upload_name, **kwargs)
+    return wf
+
+
+def test_a_name_replaces_the_stored_name_and_the_title_keeps_its_suffix(tmp_path):
+    fake = _fake_txt_page()
+
+    _upload_as(
+        tmp_path,
+        fake,
+        f"a_{OSW_ID}.txt",
+        name="NewName",
+        overwrite=True,
+        overwrite_meta=True,
+    )
+
+    assert fake.mw_site.upload.call_args.kwargs["filename"] == f"{OSW_ID}.txt"
+    assert _stored(fake).name == "NewName"
+
+
+def test_the_stored_name_as_name_without_overwrite_meta_is_not_refused(tmp_path):
+    fake = _fake_txt_page(name="Kept")
+
+    _upload_as(tmp_path, fake, f"a_{OSW_ID}.txt", name="Kept", overwrite=True)
+
+    assert fake.mw_site.upload.called
+    assert _stored(fake).name == "Kept"
+
+
+def test_the_default_name_of_a_new_upload_is_the_pascal_case_file_name(tmp_path):
+    fake = _fake_osw()
+
+    wf = _upload_as(tmp_path, fake, "ReUse Mainpage.png")
+
+    assert fake.mw_site.upload.call_args.kwargs["filename"].endswith(".png")
+    assert wf.title.endswith(".png")
+    assert _stored(fake).name == "ReuseMainpagePng"
+    assert [label.text for label in _stored(fake).label] == ["ReUse Mainpage.png"]
+
+
+def test_a_given_name_of_a_new_upload_does_not_change_the_suffix(tmp_path):
+    fake = _fake_osw()
+
+    wf = _upload_as(tmp_path, fake, "photo.png", name="Photo")
+
+    assert fake.mw_site.upload.call_args.kwargs["filename"].endswith(".png")
+    assert wf.title.endswith(".png")
+    assert _stored(fake).name == "Photo"

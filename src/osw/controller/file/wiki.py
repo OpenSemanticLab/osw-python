@@ -39,8 +39,18 @@ def reraise_upload_error(
 
     MediaWiki reports a rejected extension as filetype-banned,
     filetype-banned-type or filetype-badtype, depending on the version.
+    MediaWiki reports a re-upload of identical bytes as fileexists-no-change.
     """
-    if "filetype" not in str(getattr(error, "code", "")):
+    code = str(getattr(error, "code", ""))
+    if code == "fileexists-no-change":
+        raise ValueError(
+            f"Upload of '{title}' was rejected because the wiki already stores a "
+            "file with identical bytes on this page. To change only the WikiFile "
+            "entity, store it without uploading the file (osw entity put, the MCP "
+            "tool create_or_update_entity, or OSW.store_entity), or edit the "
+            "page's jsondata slot (osw slot set, the MCP tool set_slot)."
+        ) from error
+    if "filetype" not in code:
         raise error
     allowed = site.get_allowed_file_extensions()
     hint = format_allowed_extensions(allowed)

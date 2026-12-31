@@ -212,6 +212,32 @@ def test_dump_file_page_downloads_the_binary(tmp_path):
     assert result.label == "pic"
 
 
+def test_dump_file_page_downloads_through_the_api(tmp_path):
+    # A session valid for api.php only gets a login page from the direct
+    # file URL, so the binary must come from api.php?action=download.
+    title = "File:OSW1 ä.png"
+    mw = FakeMwSite(HOST).add(title, main="desc")
+    mw.files["OSW1 ä.png"] = b"\x89PNG\x00\xff"
+    mw.direct_download_html = True
+
+    _, files = _dump(mw, title, tmp_path)
+
+    assert files["File/OSW1 ä.png"] == b"\x89PNG\x00\xff"
+    assert all("api.php?action=download" in url for url in mw.connection.urls)
+
+
+def test_dump_file_page_title_with_query_characters(tmp_path):
+    # The title goes into the api.php query, so "&", "+", "#" and "%" must be
+    # encoded or the API reads another title.
+    title = "File:a&b+c#d%e.png"
+    mw = FakeMwSite(HOST).add(title, main="desc")
+    mw.files["a&b+c#d%e.png"] = b"bin"
+
+    _, files = _dump(mw, title, tmp_path, namespace_as_folder=False)
+
+    assert files["a&b+c#d%e.png"] == b"bin"
+
+
 def test_dump_file_page_without_namespace_folder(tmp_path):
     mw = FakeMwSite(HOST).add("File:a.png", main="d")
     mw.files["a.png"] = b"bin"
@@ -225,8 +251,10 @@ def test_dump_file_page_without_namespace_folder(tmp_path):
 def test_dump_file_page_without_binary_raises(tmp_path):
     mw = FakeMwSite(HOST).add("File:a.png", main="d")
 
-    with pytest.raises(KeyError):
+    with pytest.raises(Exception, match=r"File does not exist: File:a\.png"):
         _dump(mw, "File:a.png", tmp_path)
+
+    assert not (tmp_path / "File" / "a.png").exists()
 
 
 def test_dump_returns_a_page_package_page(tmp_path):

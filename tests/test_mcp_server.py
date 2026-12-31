@@ -75,7 +75,12 @@ def test_every_mcp_surface_op_is_registered_and_no_others(monkeypatch):
 
     names = _tool_names(server.create_server())
 
-    expected = {op.name for op in iter_operations(surface="mcp", include_writes=True)}
+    expected = {
+        op.name
+        for op in iter_operations(
+            surface="mcp", include_writes=True, settings=config.get_settings()
+        )
+    }
     assert expected  # the comparison below must not pass vacuously
     assert names == expected
 
@@ -109,6 +114,20 @@ def test_read_only_server_omits_writes_full_server_includes_them(monkeypatch):
     assert "delete_entity" not in names_read_only
     assert "create_or_update_entity" in names_full
     assert "delete_entity" in names_full
+
+
+def test_read_only_page_tools(monkeypatch):
+    _configure(monkeypatch, read_only=True)
+    names_read_only = _tool_names(server.create_server())
+
+    _configure(monkeypatch, read_only=False)
+    names_full = _tool_names(server.create_server())
+
+    assert "import_page" not in names_read_only
+    for reader in ("export_page", "download_file_content", "get_ledger"):
+        assert reader in names_read_only
+        assert reader in names_full
+    assert "import_page" in names_full
 
 
 def test_annotations_and_meta_reach_the_sdk_for_a_representative_op(monkeypatch):

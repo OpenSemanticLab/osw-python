@@ -15,4 +15,15 @@ registered on the MCP server and commands are listed in ``osw --help``.
 
 from __future__ import annotations
 
-from . import entities, files, schema, search, slots, status
+from . import (
+    entities,
+    files,
+    files_dir,
+    ledger,
+    model_files,
+    pages,
+    schema,
+    search,
+    slots,
+    status,
+)

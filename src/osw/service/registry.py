@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterator, Literal, Optional, get_type_hints
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from osw.service import config
+from osw.service.config import Settings
 from osw.service.context import Context
 from osw.service.errors import OpError
 from osw.service.ledger import LedgerRecord
@@ -65,6 +66,10 @@ class Operation(BaseModel):
     # a successful write. ``tool`` is not part of ``LedgerRecord``; ``bind()``
     # fills it in from the operation name.
     records: Optional[Callable[[dict], list[LedgerRecord]]] = None
+    # Optional availability gate: given the server's settings, returns False to
+    # leave the operation out (e.g. a tool that needs an opt-in directory).
+    # Only consulted by iter_operations when it is given settings.
+    available: Optional[Callable[[Settings], bool]] = None
 
     # MCP tool annotations: the spec's four hints, explicit and typed rather
     # than a dict. The adapter maps these onto ToolAnnotations, so this
@@ -138,14 +143,24 @@ def operation(**kwargs: Any) -> Callable[[Callable[..., dict]], Callable[..., di
 
 
 def iter_operations(
-    *, surface: str, include_writes: bool = True
+    *,
+    surface: str,
+    include_writes: bool = True,
+    settings: Optional[Settings] = None,
 ) -> Iterator[Operation]:
-    """Yield registered operations available on ``surface``, in registration order."""
+    """Yield registered operations available on ``surface``, in registration order.
+
+    With ``settings``, operations whose ``available`` gate returns False for
+    those settings are skipped as well.
+    """
     for op in REGISTRY.values():
         if surface not in op.surfaces:
             continue
         if op.writes and not include_writes:
             continue
+        if settings is not None and op.available is not None:
+            if not op.available(settings):
+                continue
         yield op
 
 

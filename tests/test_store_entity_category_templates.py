@@ -6,11 +6,16 @@ dev wiki on 2026-11-05 (revisions 134604 and 134605). The form editor only added
 "version": "0.1.0" to each jsondata.
 
 The test stores the after-jsondata offline on top of the before-jsonschema and
-expects the jsonschema the form editor wrote, except for the root members 'type'
-and 'required': the editor of that day removed every root member that the
-generated section also defines, which issue 60 restricted to the page identity
-and repeated allOf refs, so these equal root members stay
+expects the jsonschema the form editor wrote, except for two parts. The root
+members 'type' and 'required': the editor of that day removed every root member
+that the generated section also defines, which issue 60 restricted to the page
+identity and repeated allOf refs, so these equal root members stay
 (https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/60).
+And @context. That follows the @context contract: the generated prefix up to
+the first object is rebuilt, every entry after it is kept. The editor of that
+day took the first object block as generated and appended new references at
+the end, so its @context differs
+(https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/57).
 The meta category pages come from
 the package files in tests/fixtures/category_template_selection/meta, so no wiki
 is read or written.
@@ -28,7 +33,6 @@ from osw.core import (
     SCHEMA_DEF_KEY,
     SCHEMA_GEN_DEF_KEY,
     collect_category_template_titles,
-    reset_generated_jsonld_context,
     strip_root_identity_members,
 )
 from osw.wtsite import WtPage
@@ -133,8 +137,28 @@ def test_store_matches_form_editor_save(monkeypatch, name):
         for key in ("type", "required"):
             assert schema.pop(key) == generated[key]
             assert key not in expected
+    context = schema.pop("@context")
+    expected.pop("@context")
     assert schema == expected
     assert CHARACTERISTIC_TYPE in site.requested
+
+    before_context = before["jsonschema"]["@context"]
+    first_before = next(i for i, e in enumerate(before_context) if isinstance(e, dict))
+    # without a generated section the first object was manual and is kept
+    if SCHEMA_GEN_DEF_KEY not in before["jsonschema"].get(SCHEMA_DEF_KEY, {}):
+        first_before -= 1
+    first_now = next(i for i, e in enumerate(context) if isinstance(e, dict))
+    # the editor appended the references, the contract puts them in front: the
+    # same references, in front of the generated object
+    editor_references = {
+        e for e in after["jsonschema"]["@context"] if isinstance(e, str)
+    }
+    assert set(context[:first_now]) == editor_references
+    assert context[first_now + 1 :] == [
+        e
+        for e in before_context[first_before + 1 :]
+        if not (isinstance(e, str) and e in editor_references)
+    ]
 
 
 @pytest.mark.parametrize("name", sorted(PAGES))
@@ -176,22 +200,6 @@ def test_collect_follows_allof_in_wiki_order():
     )
 
     assert titles == ["Category:Category", CHARACTERISTIC_TYPE]
-
-
-def test_reset_context_keeps_manual_block_when_never_generated():
-    schema = {"@context": ["/wiki/Category:A", {"manual": "x"}]}
-
-    reset_generated_jsonld_context(schema, had_generated_section=False)
-
-    assert schema["@context"] == ["/wiki/Category:A", {}, {"manual": "x"}]
-
-
-def test_reset_context_empties_generated_block():
-    schema = {"@context": ["/wiki/Category:A", {"gen": "x"}, {"manual": "y"}]}
-
-    reset_generated_jsonld_context(schema, had_generated_section=True)
-
-    assert schema["@context"] == ["/wiki/Category:A", {}, {"manual": "y"}]
 
 
 def test_strip_keeps_manual_siblings():

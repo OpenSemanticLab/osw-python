@@ -11,7 +11,7 @@ from typing import IO, Any, Dict, Optional
 
 from opensemantic.core.v1 import LocalFileController as _LocalFileController
 
-from osw.core import model
+import osw.model.entity as model
 
 
 class LocalFileController(_LocalFileController):

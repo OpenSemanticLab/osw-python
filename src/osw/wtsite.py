@@ -5,6 +5,7 @@ caching OpenSemanticLab specific features are located in osw.core.OSW
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import urllib
@@ -15,7 +16,7 @@ from io import StringIO
 from pathlib import Path
 from pprint import pformat
 from time import sleep
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import mwclient
 import pyld
@@ -49,6 +50,197 @@ SLOTS = {
     "data_template": {"content_model": "wikitext", "content_template": ""},
     "schema_template": {"content_model": "wikitext", "content_template": ""},
 }
+
+
+def slot_file_name(
+    dump_name: str,
+    slot_key: str,
+    content_model: str,
+    skip_slot_suffix_for_main: bool = False,
+) -> str:
+    """The file name WtPage.dump gives the content of one slot.
+
+    ``<name>.slot_<slot>.<content_model>`` (Scribunto is written as ``lua``);
+    with ``skip_slot_suffix_for_main`` the main slot is ``<name>.<content_model>``.
+    The name may contain "/" for subpages: split it to get the path parts.
+    """
+    if content_model == "Scribunto":
+        content_model = "lua"
+    if slot_key == "main" and skip_slot_suffix_for_main:
+        return f"{dump_name}.{content_model}"
+    return f"{dump_name}.slot_{slot_key}.{content_model}"
+
+
+def slot_file_text(content) -> str:
+    """The text WtPage.dump writes for the content of one slot."""
+    if isinstance(content, (dict, list)):
+        return json.dumps(content, indent=4, ensure_ascii=False)
+    return content
+
+
+def split_page_title(
+    title: str, unknown_namespace_in_main: bool = False
+) -> Tuple[str, str, str]:
+    """Split a full page title into name, namespace and namespace constant.
+
+    Parameters
+    ----------
+    title
+        The full page title, e.g. "Item:OSW123" or "Category:Foo".
+    unknown_namespace_in_main
+        False (WtPage.dump): the name is the part after the last ":" and an unknown
+        prefix becomes the constant "NS_" + prefix in upper case.
+        True (page transfer): a prefix that is not a known namespace stays part of
+        the name in NS_MAIN, so every title survives a round trip unchanged. The
+        name is the part after the first ":".
+
+    Returns
+    -------
+        (name, namespace, namespace constant), e.g.
+        ("OSW123", "Item", "NS_ITEM"). The namespace of a title without prefix
+        is "Main".
+    """
+    if unknown_namespace_in_main:
+        if ":" in title:
+            prefix, name = title.split(":", 1)
+            const = package.NAMESPACE_TO_NAMESPACE_CONST_MAPPING.get(prefix)
+            if const is not None:
+                return name, prefix, const
+        return title, "Main", "NS_MAIN"
+    name = title.split(":")[-1]
+    namespace = title.split(":")[0] if ":" in title else "Main"
+    const = "NS_" + namespace.upper()
+    if namespace in package.NAMESPACE_TO_NAMESPACE_CONST_MAPPING:
+        const = package.NAMESPACE_TO_NAMESPACE_CONST_MAPPING[namespace]
+    return name, namespace, const
+
+
+def jsondata_label(jsondata: Any, str_only: bool = False) -> Optional[str]:
+    """The label of a page for the page package: the "name" of its jsondata slot.
+
+    Returns None if the jsondata is no dict or has no "name". With ``str_only``
+    a name that is not a string is ignored as well.
+    """
+    if not isinstance(jsondata, dict) or "name" not in jsondata:
+        return None
+    label = jsondata["name"]
+    if str_only and not isinstance(label, str):
+        return None
+    return label
+
+
+def new_package_page(
+    name: str,
+    namespace_const: str,
+    slot_models: Dict[str, str],
+    folder: Optional[str] = None,
+    file_stem: Optional[str] = None,
+    skip_slot_suffix_for_main: bool = False,
+    label: Optional[str] = None,
+    has_file: bool = False,
+) -> Tuple[package.PagePackagePage, Dict[str, str], Optional[str]]:
+    """A PagePackagePage that points to the files WtPage.dump writes for a page.
+
+    Parameters
+    ----------
+    name
+        The page name without namespace (may contain "/" for subpages).
+    namespace_const
+        The namespace constant, e.g. "NS_ITEM".
+    slot_models
+        Content model of each slot to write, in the order of the slots.
+    folder
+        Namespace folder in the file paths, None for no folder.
+    file_stem
+        Base of the slot file names, by default the page name.
+    skip_slot_suffix_for_main
+        See slot_file_name.
+    label
+        The label of the page.
+    has_file
+        True for a file page whose binary is written to ``<folder>/<name>``.
+
+    Returns
+    -------
+        (page, slot_paths, file_path). ``page`` has urlPath (main slot, url
+        encoded), slots[x].urlPath (url encoded) and fileURLPath (not encoded).
+        ``slot_paths`` maps each slot to its relative path with "/" as separator,
+        ``file_path`` is the relative path of the binary or None.
+    """
+    package_page = package.PagePackagePage(
+        name=name, namespace=namespace_const, slots={}
+    )
+    if label is not None:
+        package_page.label = label
+    prefix = folder + "/" if folder else ""
+    slot_paths: Dict[str, str] = {}
+    for slot_key, content_model in slot_models.items():
+        file_name = slot_file_name(
+            file_stem if file_stem is not None else name,
+            slot_key,
+            content_model,
+            skip_slot_suffix_for_main,
+        )
+        slot_paths[slot_key] = prefix + file_name
+        url_path = urllib.parse.quote(prefix + file_name)
+        if slot_key == "main":
+            package_page.urlPath = url_path
+        else:
+            package_page.slots[slot_key] = package.PagePackagePageSlot(urlPath=url_path)
+    file_path = None
+    if has_file:
+        file_path = prefix + name
+        package_page.fileURLPath = file_path
+    return package_page, slot_paths, file_path
+
+
+class SlotsIgnoredError(RuntimeError):
+    """The wiki saved an edit but ignored some of its slots.
+
+    MediaWiki ignores an ``editslots`` parameter ``slot_<role>`` for a role it
+    does not have and only warns about it. The other slots of the edit are
+    saved.
+    """
+
+    def __init__(self, title: str, ignored: List[str], written: List[str]):
+        self.title = title
+        self.ignored = ignored
+        """The slots the wiki ignored."""
+        self.written = written
+        """The slots the wiki saved."""
+        super().__init__(
+            f"The wiki saved '{title}' without the slot(s) {', '.join(ignored)}: "
+            "it has no such slot role."
+        )
+
+
+_UNRECOGNIZED_PARAMS = re.compile(r"Unrecognized parameters?: ([^.]+)\.")
+
+
+def _ignored_slots(response) -> List[str]:
+    """The slots named in 'Unrecognized parameter' warnings of an API response."""
+    texts = []
+
+    def collect(value):
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    if isinstance(response, dict):
+        collect(response.get("warnings"))
+    ignored = []
+    for text in texts:
+        for match in _UNRECOGNIZED_PARAMS.finditer(text):
+            for name in match.group(1).split(","):
+                name = name.strip()
+                if name.startswith("slot_"):
+                    ignored.append(name[len("slot_") :])
+    return ignored
 
 
 def _combine_into(update: dict, combined: dict) -> None:
@@ -1167,6 +1359,9 @@ class WtSite:
         package_bundle: package.PagePackageBundle
         pages: List["WtPage"]
         """A list of WtPage objects."""
+        file_paths: Dict[str, Path] = {}
+        """The local path of the binary of each File page, keyed by the full page
+        title. Holds only pages whose 'fileURLPath' points to an existing file."""
 
         class Config:
             arbitrary_types_allowed = True
@@ -1283,12 +1478,25 @@ class WtSite:
                                         e.pos,
                                     ) from e
                             return slot_data
-                        elif url_path.endswith(".wikitext"):
-                            slot_data = file_content
-                            return slot_data
+                        # WtPage.dump names slot files after the content model
+                        #  (wikitext, lua for Scribunto, css, javascript, ...),
+                        #  so every suffix other than .json is text content.
+                        return file_content
+
+        def find_package_file(
+            parent_dir: List[Union[str, Path]],
+            url_path: str,
+            files_in_storage_path: List[Path],
+        ) -> Optional[Path]:
+            for pdir in parent_dir:
+                file_path = Path(pdir) / url_path
+                if file_path in files_in_storage_path:
+                    return file_path
+            return None
 
         # Create WtPage objects
         pages = []
+        file_paths = {}
         for _package_name, package_dict in packages_json["packages"].items():
             for page in package_dict["pages"]:
                 namespace = package.NAMESPACE_CONST_TO_NAMESPACE_MAPPING[
@@ -1300,7 +1508,7 @@ class WtSite:
                     wtSite=self, title=f"{namespace}:{name}", do_init=not param.offline
                 )
                 if selected_slots is None:
-                    _selected_slots = page["slots"]
+                    _selected_slots = dict(page["slots"])
                     # default to "main" if no slots are selected
                     if len(_selected_slots.keys()) == 0:
                         _selected_slots = {"main": ""}
@@ -1310,6 +1518,11 @@ class WtSite:
                         for slot_name, slot_dict in page["slots"].items()
                         if slot_name in selected_slots
                     }
+                # WtPage.dump stores the main slot in urlPath, not in slots
+                if page.get("urlPath") and (
+                    selected_slots is None or "main" in selected_slots
+                ):
+                    _selected_slots.setdefault("main", "")
                 for slot_name, slot_dict in _selected_slots.items():
                     if slot_name == "main":
                         # Main slot is special
@@ -1334,9 +1547,25 @@ class WtSite:
                                 slot_key=slot_name,
                                 content=slot_content,
                             )
+                file_url_path = page.get("fileURLPath")
+                if file_url_path:
+                    file_path = find_package_file(
+                        parent_dir=sub_dirs,
+                        url_path=file_url_path,
+                        files_in_storage_path=storage_path_content["files"],
+                    )
+                    if file_path is None:
+                        _logger.warning(
+                            f"File '{file_url_path}' of page '{page_obj.title}' "
+                            f"not found in '{storage_path}'."
+                        )
+                    else:
+                        file_paths[page_obj.title] = file_path
                 pages.append(page_obj)
         return WtSite.ReadPagePackageResult(
-            package_bundle=package.PagePackageBundle(**packages_json), pages=pages
+            package_bundle=package.PagePackageBundle(**packages_json),
+            pages=pages,
+            file_paths=file_paths,
         )
 
     class UploadPagePackageParam(OswBaseModel):
@@ -1347,7 +1576,9 @@ class WtSite:
         If 'storage_path' is not given, 'pages' must be given."""
         pages: Optional[List["WtPage"]] = None
         """A list of WtPage objects.
-        If 'pages' is not given, 'storage_path' must be given."""
+        If 'pages' is not given, 'storage_path' must be given. If 'pages' is
+        given, only the slots are written: file binaries are uploaded only when
+        the pages are read from 'storage_path'."""
         debug: Optional[bool] = False
         """If True, logs debug information."""
 
@@ -1357,7 +1588,8 @@ class WtSite:
     @try_and_renew_token
     def upload_page_package(self, param: UploadPagePackageParam):
         """Uploads a page package to the wiki defined by a list of WtPage objects or
-        a storage path.
+        a storage path. With a storage path, the binary of each File page is
+        uploaded before the slots of that page are written.
 
         Parameters
         ----------
@@ -1368,16 +1600,33 @@ class WtSite:
         pages = param.pages
         debug = param.debug
 
-        if storage_path and pages is None:
+        if storage_path is None and pages is None:
             raise ValueError(
                 "Error: If 'storage_path' is not given, 'pages' must be given."
             )
+        file_paths = {}
         if pages is None:
-            pages = self.read_page_package(
+            read_result = self.read_page_package(
                 WtSite.ReadPagePackageParam(storage_path=storage_path, debug=debug)
-            ).pages
+            )
+            pages = read_result.pages
+            file_paths = read_result.file_paths
         for page in pages:
+            file_path = file_paths.get(page.title)
+            if file_path is not None:
+                self._upload_file_binary(page.title, file_path)
             page.edit()
+
+    def _upload_file_binary(self, title: str, file_path: Path):
+        """Uploads the binary of a File page and raises unless MediaWiki stored it"""
+        # Imported here: osw.controller.file.wiki imports this module
+        from osw.controller.file.wiki import assert_upload_success
+
+        with open(file_path, "rb") as f:
+            result = self.mw_site.upload(
+                file=f, filename=title.split(":", 1)[-1], ignore=True
+            )
+        assert_upload_success(result, title, self.mw_site.host)
 
     @try_and_renew_token
     def get_file_pages(self, limit: int = 1000000) -> List[str]:
@@ -2176,6 +2425,9 @@ class WtPage:
 
         Raises
         ------
+        SlotsIgnoredError
+            if the wiki saved the edit but ignored slots it has no role for. The
+            edit is not retried.
         RuntimeError
             if the edit still fails after ``max_retry`` attempts. The last
             underlying exception is chained via ``__cause__``. Previously this
@@ -2186,6 +2438,9 @@ class WtPage:
         for attempt in range(max_retry):
             try:
                 return self._edit(comment, mode, bot_edit)
+            except SlotsIgnoredError:
+                # The edit was saved; a retry would give the same result.
+                raise
             except Exception as e:
                 last_exc = e
                 _logger.warning(
@@ -2219,19 +2474,16 @@ class WtPage:
             comment = "[bot] update of page content"
         if mode == "action-multislot":
             params = {}
-            changed = False
-            for slot_key in self._slots:
-                if self._slots_changed[slot_key]:
-                    changed = True
-                    self._slots_changed[slot_key] = False
-                    content = self._slots[slot_key]
-                    if self._content_model[slot_key] == "json":
-                        if not isinstance(content, str):
-                            content = json.dumps(content, ensure_ascii=False)
-                    params["slot_" + slot_key] = content
-            if changed:
+            changed_keys = [k for k in self._slots if self._slots_changed[k]]
+            for slot_key in changed_keys:
+                content = self._slots[slot_key]
+                if self._content_model[slot_key] == "json":
+                    if not isinstance(content, str):
+                        content = json.dumps(content, ensure_ascii=False)
+                params["slot_" + slot_key] = content
+            if changed_keys:
                 self.changed = True
-                self.wtSite.mw_site.api(
+                response = self.wtSite.mw_site.api(
                     "editslots",
                     token=self.wtSite.mw_site.get_token("csrf"),
                     title=self.title,
@@ -2239,7 +2491,15 @@ class WtPage:
                     bot=bot_edit,
                     **params,
                 )
+                # Only after the call succeeded: when it raises, the retry in
+                #  edit() must send the slots again.
+                for slot_key in changed_keys:
+                    self._slots_changed[slot_key] = False
                 self.wtSite._clear_cookies()
+                ignored = _ignored_slots(response)
+                if ignored:
+                    written = [k for k in changed_keys if k not in ignored]
+                    raise SlotsIgnoredError(self.title, ignored, written)
 
         else:
             changed = False
@@ -2304,6 +2564,109 @@ class WtPage:
             self._current_revision["timestamp"].replace("Z", "+00:00")
         )
 
+    def diff_slots(
+        self,
+        slot_contents: Dict[str, Any],
+        slots: Optional[Any] = None,
+        normalize: Optional[Callable[[str, Any], Any]] = None,
+    ) -> List[str]:
+        """Names of the slots whose content on this page differs from the given one
+
+        Parameters
+        ----------
+        slot_contents
+            The new content of the slots by slot name.
+        slots
+            The slot names to compare, by default the keys of slot_contents. A slot
+            that is missing on this page or in slot_contents counts as None.
+        normalize
+            (optional) function (slot name, content) -> content, applied to both
+            sides before they are compared.
+
+        Returns
+        -------
+            The names of the slots that differ, in the order of ``slots``
+        """
+        differing = []
+        for slot in slot_contents if slots is None else slots:
+            current = self.get_slot_content(slot)
+            new = slot_contents.get(slot)
+            if normalize is not None:
+                current, new = normalize(slot, current), normalize(slot, new)
+            if current != new:
+                differing.append(slot)
+        return differing
+
+    def write_slots(
+        self,
+        slot_contents: Dict[str, Any],
+        comment: Optional[str] = None,
+        content_models: Optional[Dict[str, str]] = None,
+        recreate: bool = False,
+    ):
+        """Set the content of the given slots and save them with one edit
+
+        Parameters
+        ----------
+        slot_contents
+            The new content of the slots by slot name.
+        comment
+            (optional) edit comment for the page history
+        content_models
+            (optional) content model by slot name for slots that are created. The
+            content model defined in SLOTS is used for the others.
+        recreate
+            If true, every slot is created anew first (which empties it). If
+            false, only slots that are missing on the page are created.
+        """
+        for slot, content in slot_contents.items():
+            if recreate or slot not in self._slots:
+                content_model = (content_models or {}).get(slot) or SLOTS[slot][
+                    "content_model"
+                ]
+                self.create_slot(slot, content_model)
+            self.set_slot_content(slot, content)
+        return self.edit(comment=comment)
+
+    def to_package_page(
+        self,
+        unknown_namespace_in_main: bool = False,
+        include_label: bool = True,
+    ) -> package.PagePackagePage:
+        """This page as a PagePackagePage with the slot contents inline
+
+        Slots without content are left out. Name and namespace are derived from the
+        title, see split_page_title.
+
+        Parameters
+        ----------
+        unknown_namespace_in_main
+            see split_page_title
+        include_label
+            Whether to set the label from the "name" in jsondata
+        """
+        name, _, namespace_const = split_page_title(
+            self.title, unknown_namespace_in_main
+        )
+        slots = {}
+        for slot in self._slots:
+            content = self.get_slot_content(slot)
+            if content is None:
+                continue
+            slots[slot] = package.PagePackagePageSlot(
+                content=content, content_model=self.get_slot_content_model(slot)
+            )
+        package_page = package.PagePackagePage(
+            name=name, namespace=namespace_const, slots=slots
+        )
+        if include_label:
+            label = jsondata_label(
+                self.get_slot_content("jsondata"), str_only=unknown_namespace_in_main
+            )
+            if label is not None:
+                package_page.label = label
+        return package_page
+
     class CopyPageConfig(OswBaseModel):
         """Configuration to copy a page"""
 
@@ -2343,10 +2706,7 @@ class WtPage:
                 verb = "updated"
                 if config.overwrite is False:
                     return WtPage.PageCopyResult(page=self, target_altered=False)
-                changed_slots = []
-                for slot in SLOTS:
-                    if self.get_slot_content(slot) != slot_contents.get(slot, None):
-                        changed_slots.append(slot)
+                changed_slots = self.diff_slots(slot_contents, slots=SLOTS)
                 if len(changed_slots) == 0:
                     _logger.info(
                         f"Page '{self.title}' already has the same content. It will "
@@ -2358,12 +2718,7 @@ class WtPage:
                         f"Page '{self.title}' has different content in slots "
                         f"{changed_slots}."
                     )
-            for slot in slot_contents.keys():
-                self.create_slot(
-                    slot_key=slot, content_model=SLOTS[slot]["content_model"]
-                )
-                self.set_slot_content(slot_key=slot, content=slot_contents[slot])
-            self.edit(comment=config.comment)
+            self.write_slots(slot_contents, config.comment, recreate=True)
             s2p = (
                 f"Page {verb}: 'https://{self.wtSite.mw_site.host}/wiki/{self.title}'."
             )
@@ -2410,38 +2765,41 @@ class WtPage:
         -------
             Metadata of the generated dump
         """
-        page_name = self.title.split(":")[-1]
-        if ":" in self.title:
-            namespace = self.title.split(":")[0]
-        else:
-            namespace = "Main"
+        page_name, namespace, namespace_const = split_page_title(self.title)
 
-        namespace_const = "NS_" + namespace.upper()
-        if namespace in package.NAMESPACE_TO_NAMESPACE_CONST_MAPPING:
-            namespace_const = package.NAMESPACE_TO_NAMESPACE_CONST_MAPPING[namespace]
-
-        package_page = package.PagePackagePage(
-            name=page_name, namespace=namespace_const, slots={}
+        name_in_json_data = (
+            "jsondata" in self._slots and "name" in self._slots["jsondata"]
         )
-        name_in_json_data = False
-        if "jsondata" in self._slots and "name" in self._slots["jsondata"]:
-            package_page.label = self._slots["jsondata"]["name"]
-            name_in_json_data = True
-
+        label = self._slots["jsondata"]["name"] if name_in_json_data else None
         if config.page_name_as_filename and name_in_json_data:
             # Use name from jsondata as filename for the dump
-            dump_name = self._slots["jsondata"]["name"]
+            dump_name = label
         else:
             # Use page name as filename for the dump
             dump_name = page_name
 
-        tar_dir = config.target_dir
-        path_prefix = ""
-        if config.namespace_as_folder:
-            tar_dir = os.path.join(tar_dir, namespace)
-            path_prefix = namespace + "/"
-        # if not os.path.exists(dir):
-        #    os.makedirs(dir)
+        contents = {}
+        content_models = {}
+        for slot_key in self._slots:
+            contents[slot_key] = self.get_slot_content(slot_key)
+            content_models[slot_key] = self.get_slot_content_model(slot_key)
+
+        # If the slots are empty, we still want files to fill after dumping them
+        if config.dump_empty_slots:
+            for slot_key in [slot for slot in SLOTS.keys() if slot not in self._slots]:
+                contents[slot_key] = SLOTS[slot_key]["content_template"]
+                content_models[slot_key] = SLOTS[slot_key]["content_model"]
+
+        package_page, slot_paths, file_path = new_package_page(
+            name=page_name,
+            namespace_const=namespace_const,
+            slot_models=content_models,
+            folder=namespace if config.namespace_as_folder else None,
+            file_stem=str(dump_name),
+            skip_slot_suffix_for_main=config.skip_slot_suffix_for_main,
+            label=label,
+            has_file=self.is_file_page(),
+        )
 
         def save_to_file(file_path__, content__):
             if not os.path.exists(os.path.dirname(file_path__)):
@@ -2449,47 +2807,21 @@ class WtPage:
             with open(os.path.join(file_path__), "w", encoding="utf-8") as f__:
                 f__.write(content__)
 
-        def dump_slot_content(slot_key_, content_type_, content_):
-            if isinstance(content_, dict):
-                content_ = json.dumps(content_, indent=4, ensure_ascii=False)
-            if content_type_ == "Scribunto":
-                content_type_ = "lua"
-            if slot_key_ == "main" and config.skip_slot_suffix_for_main:
-                file_name_ = f"{dump_name}.{content_type_}"
-            else:
-                file_name_ = f"{dump_name}.slot_{slot_key_}.{content_type_}"
-            # handle subpages:
-            file_path_ = os.path.join(tar_dir, *file_name_.split("/"))
-            save_to_file(file_path_, content_)
-            # generate url encoded path for the page package
-            if slot_key_ == "main":
-                package_page.urlPath = urllib.parse.quote(path_prefix + file_name_)
-            else:
-                package_page.slots[slot_key_] = package.PagePackagePageSlot(
-                    urlPath=urllib.parse.quote(path_prefix + file_name_)
-                )
+        for slot_key, slot_path in slot_paths.items():
+            # handle subpages: the path parts are separated by "/"
+            save_to_file(
+                os.path.join(config.target_dir, *slot_path.split("/")),
+                slot_file_text(contents[slot_key]),
+            )
 
-        for slot_key in self._slots:
-            content = self.get_slot_content(slot_key)
-            content_type = self.get_slot_content_model(slot_key)
-            dump_slot_content(slot_key, content_type, content)
-
-        # If the slots are empty, we still want files to fill after dumping them
-        if config.dump_empty_slots:
-            for slot_key in [slot for slot in SLOTS.keys() if slot not in self._slots]:
-                content = SLOTS[slot_key]["content_template"]
-                content_type = SLOTS[slot_key]["content_model"]
-                dump_slot_content(slot_key, content_type, content)
-
-        if self.is_file_page():
+        if file_path is not None:
             _logger.info("download " + self.title)
             file = self.wtSite.mw_site.images[self.title.split(":")[-1]]
-            file_name = f"{page_name}"
-            file_path = os.path.join(tar_dir, *file_name.split("/"))  # handle subpages
             # The following will return KeyError "url" if the file is not found
-            with open(file_path, "wb") as fd:
+            with open(
+                os.path.join(config.target_dir, *file_path.split("/")), "wb"
+            ) as fd:
                 file.download(fd)
-            package_page.fileURLPath = path_prefix + file_name
 
         return package_page
 

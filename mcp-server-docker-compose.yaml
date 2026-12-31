@@ -1,0 +1,26 @@
+# Compose file for the osw image: the MCP server (mcp) and the CLI (cli).
+# Always pass the file name, for example:
+#   docker compose -f mcp-server-docker-compose.yaml build
+#   docker compose -f mcp-server-docker-compose.yaml run --rm cli osw --help
+# Each service must keep its own data folder. Sharing one folder between the
+# services mixes the generated model code and the state of both.
+# Credentials and settings are read from an optional .env file, see .env.example.
+
+x-osw: &osw
+  build: .
+  image: osw:local
+  env_file:
+    - path: .env
+      required: false
+
+services:
+  mcp:
+    <<: *osw
+    stdin_open: true
+    volumes:
+      - ${OSW_MCP_DATA_DIR:-./osw-data/mcp}:/data
+
+  cli:
+    <<: *osw
+    volumes:
+      - ${OSW_CLI_DATA_DIR:-./osw-data/cli}:/data

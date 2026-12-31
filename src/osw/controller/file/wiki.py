@@ -17,7 +17,7 @@ from osw.service import errors
 from osw.service.filenames import FilenameMode, build_target_fn, parse_upload_file_name
 from osw.utils.strings import pascal_case
 from osw.utils.wiki import get_namespace, get_title
-from osw.wtsite import WtSite, download_file
+from osw.wtsite import WtSite
 
 _logger = logging.getLogger(__name__)
 
@@ -238,7 +238,7 @@ class WikiFileController(model.WikiFile, RemoteFileController):
 
     def get(self) -> IO:
         self._init()
-        return download_file(self.osw.mw_site, f"{self.namespace}:{self.title}")
+        return self.osw.site.download_file(f"{self.namespace}:{self.title}")
 
     def get_to(self, other: "FileController"):
         self._init()

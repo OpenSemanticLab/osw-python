@@ -50,6 +50,9 @@ class _FakeResponse:
         self.raw = _FakeRaw(data)
         self.text = data.decode("utf-8", "replace")
 
+    def close(self):
+        pass
+
     def iter_content(self, chunk_size):
         return iter([self.raw.getvalue()])
 
@@ -64,7 +67,9 @@ class _FakeConnection:
     ``api.php?action=download`` serves the binary from ``site.files``. The
     direct file URL serves it as well, unless ``site.direct_download_html`` is
     set: then it answers with a login page, as a wiki does for a session that
-    is valid for ``api.php`` only.
+    is valid for ``api.php`` only. The next ``site.denied_downloads`` calls of
+    ``api.php?action=download`` answer ``readapidenied``, as a wiki does for an
+    expired token or session.
     """
 
     def __init__(self, site):
@@ -77,6 +82,9 @@ class _FakeConnection:
         parsed = urllib.parse.urlparse(url)
         query = urllib.parse.parse_qs(parsed.query)
         if parsed.path.endswith("api.php") and query.get("action") == ["download"]:
+            if self._site.denied_downloads > 0:
+                self._site.denied_downloads -= 1
+                return _FakeResponse(b"{}", {"Mediawiki-Api-Error": "readapidenied"})
             name = query["title"][0].split(":", 1)[-1]
             if name not in self._site.files:
                 return _FakeResponse(
@@ -121,6 +129,7 @@ class FakeMwSite:
         self.scheme = "https"
         self.path = "/w/"
         self.direct_download_html = False
+        self.denied_downloads = 0  # API download calls that answer readapidenied
         self.store = {}  # title -> {slot: (content model, content)}
         self.files = {}  # file name -> bytes
         self.calls = []  # (action, kwargs) of every editslots call

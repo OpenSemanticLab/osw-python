@@ -9,6 +9,7 @@ import json
 import os
 import urllib.parse
 
+import mwclient.errors
 import pytest
 
 from osw.model.page_package import PagePackagePage
@@ -255,6 +256,49 @@ def test_dump_file_page_without_binary_raises(tmp_path):
         _dump(mw, "File:a.png", tmp_path)
 
     assert not (tmp_path / "File" / "a.png").exists()
+
+
+def _site_with_file(denied):
+    mw = FakeMwSite(HOST)
+    mw.files["a.png"] = b"bin"
+    mw.denied_downloads = denied
+    return mw
+
+
+def test_download_file_retries_after_a_token_refresh():
+    mw = _site_with_file(denied=1)
+    ws = make_wtsite(mw)
+    relogins = []
+    ws._relogin = lambda: relogins.append(True)
+
+    stream = ws.download_file("File:a.png")
+
+    assert stream.read() == b"bin"
+    assert relogins == []
+    assert len(mw.connection.urls) == 2
+
+
+def test_download_file_logs_in_again_after_a_second_denial():
+    mw = _site_with_file(denied=2)
+    ws = make_wtsite(mw)
+    relogins = []
+    ws._relogin = lambda: relogins.append(True)
+
+    stream = ws.download_file("File:a.png")
+
+    assert stream.read() == b"bin"
+    assert relogins == [True]
+
+
+def test_download_file_raises_when_the_read_stays_denied():
+    mw = _site_with_file(denied=100)
+    ws = make_wtsite(mw)
+    ws._relogin = lambda: None
+
+    with pytest.raises(mwclient.errors.APIError) as excinfo:
+        ws.download_file("File:a.png")
+
+    assert excinfo.value.code == "readapidenied"
 
 
 def test_dump_returns_a_page_package_page(tmp_path):

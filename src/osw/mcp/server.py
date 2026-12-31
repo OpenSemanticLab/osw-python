@@ -9,20 +9,28 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import importlib.util
 import inspect
 import io
+import json
 import sys
+from pathlib import Path
 from typing import Any, Optional, Sequence, TextIO
 
 from mcp.server import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.server.mcpserver.exceptions import ResourceError
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, ToolAnnotations
 
 import osw
 import osw.service.ops
 from osw.mcp.compact import compact_tool, describe
-from osw.service import config
+from osw.service import config, errors
 from osw.service.config import Settings
 from osw.service.context import Context, Policy
+from osw.service.names import resolve_bare_name
+from osw.service.ops.files import read_file_bytes
+from osw.service.ops.model_files import model_dir
 from osw.service.registry import Operation, bind, iter_operations
 from osw.service.streams import force_utf8
 from osw.service.version import version_line
@@ -42,9 +50,20 @@ missing inherited properties - then check the payload with validate_entity
 before writing it. A new entity does not need "uuid" or "type" in its
 payload, since create_or_update_entity generates both itself.
 
-This server has no filesystem access: file content moves inline as text, not
-as a path. For anything path-based (uploading/downloading a local file, the
-provenance ledger's path), use the `osw` CLI instead.
+File content is available as the binary resource osw-file://{title} (the
+title is a full "File:" page title, percent-encoded; capped by
+OSW_MAX_FILE_BYTES) and, for text, through read_file_text. Upload binary
+content with upload_file_content (base64). When the operator configured
+OSW_FILES_DIR, download_file_to_dir and upload_file_from_dir move files by
+bare file name within that directory. The provenance ledger is the resource
+osw-ledger://current. The resource osw-model://entity is the Python source of
+the generated model module osw.model.entity of this server process (in
+Docker: inside the container), capped by OSW_MAX_CHARS; it reflects the
+current state after a schema regeneration. list_model_files lists the other
+files beside it, the JSON schemas fetched for the model, and each is read as
+the resource osw-model://{file_name} (a bare, percent-encoded file name; also
+capped by OSW_MAX_CHARS). The server never accepts or returns host filesystem
+paths.
 
 Tool results are compact JSON. A result does not repeat the arguments of the
 call, e.g. the title or category you passed. "truncated" appears only when it
@@ -158,9 +177,149 @@ def _build_server(report: Optional[TextIO] = None) -> tuple[MCPServer, Context]:
         ),
     )
     mcp = MCPServer("osw", instructions=INSTRUCTIONS, version=osw.__version__)
-    for op in iter_operations(surface="mcp", include_writes=not settings.read_only):
+    if settings.files_dir is not None and not Path(settings.files_dir).is_dir():
+        raise RuntimeError(
+            "OSW_FILES_DIR is set but is not an existing directory. Create the "
+            "directory (for Docker: mount a host folder at that path), or unset "
+            "OSW_FILES_DIR."
+        )
+    for op in iter_operations(
+        surface="mcp", include_writes=not settings.read_only, settings=settings
+    ):
         mcp.tool(**tool_kwargs(op, settings))(compact_tool(op.name, bind(op, ctx)))
+    _register_resources(mcp, ctx)
     return mcp, ctx
+
+
+def _entity_model_path() -> Path:
+    """Locate the source file of ``osw.model.entity`` without importing it."""
+    try:
+        spec = importlib.util.find_spec("osw.model.entity")
+    except (ImportError, ValueError):
+        spec = None
+    if spec is None or not spec.origin:
+        raise errors.OpError("The entity model module is not available.")
+    return Path(spec.origin)
+
+
+def _register_resources(mcp: MCPServer, ctx: Context) -> None:
+    """Register the wiki file resource template and the ledger resource.
+
+    Errors are mapped here because the SDK hides the message of a plain
+    exception raised by a resource function: a missing file becomes an
+    ``MCPError`` with the spec's invalid-params code, any other operation
+    error a ``ResourceError`` that carries its message.
+    """
+
+    @mcp.resource(
+        "osw-file://{title}",
+        name="wiki_file",
+        mime_type="application/octet-stream",
+        description=(
+            "Content of a wiki file. The title is a full File: page title, "
+            "percent-encoded, e.g. File:A/B.png as File%3AA%2FB.png. Larger "
+            "than OSW_MAX_FILE_BYTES is refused."
+        ),
+    )
+    def wiki_file(title: str) -> bytes:
+        try:
+            with ctx.guard():
+                content, _content_type = read_file_bytes(ctx, title)
+        except errors.NotFound as exc:
+            raise MCPError(INVALID_PARAMS, str(exc)) from exc
+        except errors.OpError as exc:
+            raise ResourceError(str(exc)) from exc
+        return content
+
+    @mcp.resource(
+        "osw-ledger://current",
+        name="provenance_ledger",
+        mime_type="application/json",
+        description=(
+            "Provenance ledger of the pages this server created or modified "
+            "on its OSL instance."
+        ),
+    )
+    def provenance_ledger() -> str:
+        try:
+            with ctx.guard():
+                data = ctx.ledger.entries()
+        except errors.OpError as exc:
+            raise ResourceError(str(exc)) from exc
+        return json.dumps(data, indent=2, ensure_ascii=False)
+
+    @mcp.resource(
+        "osw-model://entity",
+        name="entity_model",
+        mime_type="text/x-python",
+        description=(
+            "Python source of the generated pydantic model module "
+            "osw.model.entity of this server process, read from disk at call "
+            "time so it reflects regenerations. Longer than OSW_MAX_CHARS is "
+            "refused."
+        ),
+    )
+    def entity_model() -> str:
+        try:
+            with ctx.guard():
+                path = _entity_model_path()
+                try:
+                    source = path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise errors.FileAccessError(
+                        f"Could not read the entity model: "
+                        f"{exc.strerror or type(exc).__name__}."
+                    ) from None
+                limit = ctx.settings.max_chars
+                if len(source) > limit:
+                    raise errors.TooLarge(
+                        f"The entity model has {len(source)} characters, more "
+                        f"than OSW_MAX_CHARS ({limit}). Raise OSW_MAX_CHARS to "
+                        "read it."
+                    )
+        except errors.OpError as exc:
+            raise ResourceError(str(exc)) from exc
+        return source
+
+    @mcp.resource(
+        "osw-model://{file_name}",
+        name="model_file",
+        mime_type="text/plain",
+        description=(
+            "Text of a file beside the generated model of this server "
+            "process: entity.py or a fetched JSON schema, named as returned "
+            "by list_model_files. The file name is a bare name, percent-"
+            "encoded. Longer than OSW_MAX_CHARS is refused."
+        ),
+    )
+    def model_file(file_name: str) -> str:
+        try:
+            with ctx.guard():
+                path = resolve_bare_name(model_dir(), file_name)
+                try:
+                    if not path.is_file():
+                        raise errors.NotFound(
+                            f"Model file '{file_name}' does not exist. "
+                            "Use list_model_files for the available files."
+                        )
+                    source = path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise errors.FileAccessError(
+                        f"Could not read the model file '{file_name}': "
+                        f"{exc.strerror or type(exc).__name__}."
+                    ) from None
+                limit = ctx.settings.max_chars
+                if len(source) > limit:
+                    raise errors.TooLarge(
+                        f"The model file '{file_name}' has {len(source)} "
+                        f"characters, more than OSW_MAX_CHARS ({limit}). "
+                        "Raise OSW_MAX_CHARS to read it."
+                    )
+        except errors.NotFound as exc:
+            raise MCPError(INVALID_PARAMS, str(exc)) from exc
+        except errors.OpError as exc:
+            raise ResourceError(str(exc)) from exc
+        return source
 
 
 def create_server() -> MCPServer:

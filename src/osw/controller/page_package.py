@@ -321,8 +321,6 @@ def check_for_exceptions(string: str) -> bool:
 def get_required_pages_from_file(fp: Union[str, Path]) -> List[str]:
     """Returns a list of pages required by the package"""
 
-    required_pages = []
-    # suffix = fp.suffix
     try:
         pre_suffix = fp.suffixes[-2]
     except IndexError:
@@ -331,9 +329,30 @@ def get_required_pages_from_file(fp: Union[str, Path]) -> List[str]:
     slot_name = pre_suffix.split(".slot_")[-1]
     with open(fp, encoding="utf-8") as f:
         content = f.read()
-    if not PATTERNS_PER_SLOT.get(slot_name):
+    return get_required_pages_from_content(slot_name, content)
+
+
+def get_required_pages_from_content(
+    slot: str, content: Union[str, dict, list]
+) -> List[str]:
+    """Returns the sorted list of pages that the content of a slot refers to.
+
+    Parameters
+    ----------
+    slot
+        The slot name, e.g. "jsondata" or "jsonschema". Slots without patterns
+        return an empty list.
+    content
+        The slot content. A dict or list is serialized to JSON in the form that
+        WtPage.dump writes (indent=4, ensure_ascii=False).
+    """
+
+    required_pages = []
+    if not isinstance(content, str):
+        content = json.dumps(content, indent=4, ensure_ascii=False)
+    if not PATTERNS_PER_SLOT.get(slot):
         return required_pages
-    for pattern in PATTERNS_PER_SLOT.get(slot_name):
+    for pattern in PATTERNS_PER_SLOT.get(slot):
         match_res = re.findall(pattern.pattern.pattern, content, re.MULTILINE)
         if match_res:
             if "category" in pattern.group_keys:

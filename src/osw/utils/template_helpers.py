@@ -16,10 +16,13 @@ import math
 import re
 import urllib.parse
 import uuid
-from typing import Any
+import warnings
+from typing import Any, Optional
 
 from pybars import Compiler
 from pybars._compiler import OMeta, _each, handlebars_grammar
+
+from osw.utils.js_values import JsFloat, js_number_to_string
 
 ARTICLE_PATH = "/wiki/$1"
 """$wgArticlePath of the wiki, used by pageUrl"""
@@ -35,10 +38,19 @@ def _block_text(this, options) -> str:
     return "".join(options["fn"](this))
 
 
+_JS_DECIMAL = re.compile(r"[+-]?(Infinity|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)")
+_JS_RADIX = {"0x": 16, "0X": 16, "0o": 8, "0O": 8, "0b": 2, "0B": 2}
+
+
 def _js_number(value: Any) -> float:
-    """Number(value) in JavaScript."""
+    """Number(value) in JavaScript.
+
+    pybars gives None for a missing value, which is undefined in JavaScript, so
+    None is NaN. Strings follow StringToNumber, not Python float(): '0xff' is
+    255, while '1_000', 'inf' and 'nan' are NaN.
+    """
     if value is None:
-        return 0.0
+        return math.nan
     if isinstance(value, bool):
         return 1.0 if value else 0.0
     if isinstance(value, (int, float)):
@@ -47,10 +59,14 @@ def _js_number(value: Any) -> float:
         text = value.strip()
         if text == "":
             return 0.0
-        try:
-            return float(text)
-        except ValueError:
-            return math.nan
+        if text[:2] in _JS_RADIX:
+            try:
+                return float(int(text[2:], _JS_RADIX[text[:2]]))
+            except ValueError:
+                return math.nan
+        if _JS_DECIMAL.fullmatch(text):
+            return float(text.replace("Infinity", "inf"))
+        return math.nan
     return math.nan
 
 
@@ -60,23 +76,32 @@ def _js_parse_float(value: Any) -> float:
         return math.nan
     if isinstance(value, (int, float)):
         return float(value)
+    if value is None:
+        return math.nan
     match = re.match(
-        r"\s*([+-]?(Infinity|\d+\.?\d*(e[+-]?\d+)?|\.\d+(e[+-]?\d+)?))",
+        r"\s*([+-]?(Infinity|\d+\.?\d*([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?))",
         str(value),
-        re.IGNORECASE,
     )
-    return float(match.group(1)) if match else math.nan
+    return float(match.group(1).replace("Infinity", "inf")) if match else math.nan
 
 
 def _js_number_str(value: float) -> Any:
-    """The rendering of a JavaScript number: no '.0', Infinity and NaN."""
-    if math.isnan(value):
-        return "NaN"
-    if math.isinf(value):
-        return "Infinity" if value > 0 else "-Infinity"
-    if value.is_integer() and abs(value) < 1e21:
+    """A number that renders like in JavaScript: no '.0', 1e-7, Infinity, NaN."""
+    if math.isnan(value) or math.isinf(value):
+        return js_number_to_string(value)
+    if value.is_integer() and abs(value) < 2**53:
         return int(value)
-    return value
+    return JsFloat(value)
+
+
+def _js_slice_index(value: Any, length: int) -> int:
+    """An index of String.prototype.slice: ToIntegerOrInfinity, then clamped."""
+    number = _js_number(value)
+    if math.isnan(number):
+        number = 0.0
+    if number < 0:
+        return max(length + int(max(number, -length - 1)), 0)
+    return min(int(min(number, length)), length)
 
 
 def _js_truthy(value: Any) -> bool:
@@ -151,12 +176,24 @@ def helper_when(this, options, left, operator, right):
 
 
 def helper_split(this, options, find, index):
-    """{{#split "/" -1}}https://test.com/target{{/split}} => target"""
+    """{{#split "/" -1}}https://test.com/target{{/split}} => target
+
+    result[index] in JavaScript is a property lookup: an index that is no
+    integer, NaN or out of range gives undefined, which renders empty.
+    """
     parts = _block_text(this, options).split(find)
-    index = int(_js_number(index))
-    if index < 0:
-        index = len(parts) + index
-    return parts[index] if 0 <= index < len(parts) else None
+    number = _js_number(index)
+    if number < 0:
+        if isinstance(index, str):
+            # result.length + "-1" concatenates in JavaScript
+            return None
+        number = len(parts) + number
+    key = (
+        index if isinstance(index, str) and number >= 0 else js_number_to_string(number)
+    )
+    if not re.fullmatch(r"0|[1-9]\d*", str(key)) or int(key) >= len(parts):
+        return None
+    return parts[int(key)]
 
 
 def helper_each_split(this, options, string, find):
@@ -164,19 +201,22 @@ def helper_each_split(this, options, string, find):
     return "".join("".join(options["fn"](item)) for item in str(string).split(find))
 
 
-def helper_substring(this, options, start, end):
-    """{{#substring 0 4}}My-test-string{{/substring}} => My-t, like slice()."""
+def helper_substring(this, options, start, end=None):
+    """{{#substring 0 4}}My-test-string{{/substring}} => My-t, like slice().
+
+    An undefined end slices to the end of the string, like slice(start).
+    """
     text = _block_text(this, options)
-    start = int(_js_number(start))
-    if end == "":
-        return text[start:]
-    return text[start : int(_js_number(end))]
+    begin = _js_slice_index(start, len(text))
+    if end == "" or end is None:
+        return text[begin:]
+    return text[begin : _js_slice_index(end, len(text))]
 
 
 def _to_fixed(number: float, digits: int) -> str:
     """number.toFixed(digits) in JavaScript, which rounds a tie away from zero."""
-    if math.isnan(number):
-        return "NaN"
+    if math.isnan(number) or math.isinf(number) or abs(number) >= 1e21:
+        return js_number_to_string(number)
     exact = decimal.Decimal(number).quantize(
         decimal.Decimal(1).scaleb(-digits), rounding=decimal.ROUND_HALF_UP
     )
@@ -203,7 +243,9 @@ def helper_patternformat(this, *args):
     if post_pattern != "":
         value = _to_fixed(_js_parse_float(value), len(post_pattern))
         if pre_pattern != "":
-            integer, fraction = value.split(".")[0], value.split(".")[1]
+            parts = value.split(".")
+            # value.split('.')[1] is undefined in JavaScript for NaN or Infinity
+            integer, fraction = parts[0], parts[1] if len(parts) > 1 else "undefined"
             value = (pre_pattern + integer)[-len(pre_pattern) :] + "." + fraction
     else:
         # substr(-0) in JavaScript keeps the whole string
@@ -284,17 +326,54 @@ def _ordinal(day: int) -> str:
     return {1: "st", 2: "nd", 3: "rd"}.get(rest % 10, "th")
 
 
-def _parse_js_date(value: Any) -> datetime.datetime:
-    """new Date(Date.parse(value)) in local time."""
+def _parse_js_date(value: Any) -> Optional[datetime.datetime]:
+    """new Date(Date.parse(value)) in local time, None for an Invalid Date.
+
+    Only ISO 8601 is read. Date.parse also accepts other forms, which render
+    as an invalid date here.
+    """
     if isinstance(value, datetime.datetime):
-        parsed = value
-    else:
-        text = str(value).strip().replace("Z", "+00:00")
+        return value.astimezone()
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
         parsed = datetime.datetime.fromisoformat(text)
-        # a date without a time is UTC, a date with a time and no offset is local
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+    # a date without a time is UTC, a date with a time and no offset is local
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
     return parsed.astimezone()
+
+
+# flatpickr.formatDate on an Invalid Date: every getter gives NaN, pad() keeps
+# the last characters of "000NaN", a name lookup gives undefined, which joins
+# as an empty string. Z calls toISOString(), which throws a RangeError.
+_INVALID_DATE_TOKENS = {
+    "D": "",
+    "F": "",
+    "G": "12",
+    "H": "aN",
+    "J": "NaNth",
+    "K": "AM",
+    "M": "",
+    "S": "aN",
+    "U": "NaN",
+    "W": "NaN",
+    "Y": "0NaN",
+    "d": "aN",
+    "h": "12",
+    "i": "aN",
+    "j": "NaN",
+    "l": "",
+    "m": "aN",
+    "n": "NaN",
+    "s": "NaN",
+    "u": "NaN",
+    "w": "NaN",
+    "y": "N",
+}
 
 
 def _format_token(token: str, date: datetime.datetime) -> str:
@@ -334,16 +413,32 @@ def _format_token(token: str, date: datetime.datetime) -> str:
 _FORMAT_TOKENS = set("DFGHJKMSUWYZdhijlmnsuwy")
 
 
-def helper_dateformat(this, format, date=None, options=None):
-    """{{dateformat 'Y-m-d' (_now_)}}, like flatpickr.formatDate() in English."""
-    if date is None or _is_options(date):
-        date, format = format, "YYYY-MM-DD HH:MM"
+def helper_dateformat(this, *args):
+    """{{dateformat 'Y-m-d' (_now_)}}, like flatpickr.formatDate() in English.
+
+    With a format and a date that is missing or no date, it renders the result
+    of flatpickr for an Invalid Date, e.g. '0NaN-aN-aN', instead of raising, so
+    the template generation goes on like in the form editor. With a single
+    argument the date is formatted with the default format; in JavaScript that
+    argument ends up as the format and the date is invalid.
+    """
+    params = [a for a in args if not _is_options(a)]
+    if len(params) >= 2:
+        format, date = params[0], params[1]
+    else:
+        format, date = "YYYY-MM-DD HH:MM", params[0] if params else None
     parsed = _parse_js_date(date)
+    format = str(format)
     result = []
     for i, char in enumerate(format):
         escaped = i > 0 and format[i - 1] == "\\"
         if char in _FORMAT_TOKENS and not escaped:
-            result.append(_format_token(char, parsed))
+            if parsed is not None:
+                result.append(_format_token(char, parsed))
+            elif char == "Z":
+                raise ValueError("Invalid time value")
+            else:
+                result.append(_INVALID_DATE_TOKENS[char])
         elif char != "\\":
             result.append(char)
     return "".join(result)
@@ -433,8 +528,14 @@ _NUMBER_RULE = (
     " + ('.' + frac if frac else ''))\n"
     "fraction ::= '.' <digit>+:fs => ''.join(fs)"
 )
-if _INTEGER_RULE not in handlebars_grammar:
-    raise ImportError("the pybars grammar has changed, update _INTEGER_RULE")
+_NUMBERS_LIKE_JS = _INTEGER_RULE in handlebars_grammar
+if not _NUMBERS_LIKE_JS:
+    warnings.warn(
+        "The pybars grammar has changed, so number literals with decimals do not "
+        "compile in schema templates. Update _INTEGER_RULE in "
+        "osw.utils.template_helpers.",
+        stacklevel=1,
+    )
 
 
 class JsCompiler(Compiler):
@@ -444,6 +545,7 @@ class JsCompiler(Compiler):
     failed to compile. Handlebars.js accepts -?[0-9]+(.[0-9]+)? as a number.
     """
 
-    _handlebars = OMeta.makeGrammar(
-        handlebars_grammar.replace(_INTEGER_RULE, _NUMBER_RULE), {}, "handlebars"
-    )
+    if _NUMBERS_LIKE_JS:
+        _handlebars = OMeta.makeGrammar(
+            handlebars_grammar.replace(_INTEGER_RULE, _NUMBER_RULE), {}, "handlebars"
+        )

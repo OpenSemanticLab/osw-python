@@ -167,3 +167,56 @@ def test_page_and_file_url_follow_mw_util_get_url(template, expected):
     )
 
     assert rendered == expected
+
+
+@pytest.mark.parametrize(
+    "template, data, expected",
+    [
+        ("[{{dateformat 'Y-m-d' x}}]", {}, "[0NaN-aN-aN]"),
+        ("[{{dateformat 'Y-m-d' x}}]", {"x": ""}, "[0NaN-aN-aN]"),
+        ("[{{dateformat 'Y-m-d' x}}]", {"x": "not a date"}, "[0NaN-aN-aN]"),
+        (
+            "[{{dateformat 'Y-m-d D l M F K h G' x}}]",
+            {"x": "garbage"},
+            "[0NaN-aN-aN     AM 12 12]",
+        ),
+        ("[{{dateformat 'Y-m-d' x}}]", {"x": "2024-02-04T04:31:08"}, "[2024-02-04]"),
+        ("[{{patternformat '00.00' x}}]", {"x": "abc"}, "[aN.undefined]"),
+        ("[{{patternformat '00.00' x}}]", {"x": "Infinity"}, "[ty.undefined]"),
+        ("[{{patternformat '.00' x}}]", {"x": "abc"}, "[NaN]"),
+        ("[{{#split '/' x}}a/b/c{{/split}}]", {"x": "abc"}, "[]"),
+        ("[{{#split '/' x}}a/b/c{{/split}}]", {"x": 1}, "[b]"),
+        ("[{{#substring x 2}}abcdef{{/substring}}]", {"x": "abc"}, "[ab]"),
+        ("[{{#substring 2 x}}abcdef{{/substring}}]", {}, "[cdef]"),
+        ("[{{#substring 1 x}}abcdef{{/substring}}]", {"x": "Infinity"}, "[bcdef]"),
+        ('[{{#substring x ""}}abcdef{{/substring}}]', {"x": "-Infinity"}, "[abcdef]"),
+        ("[{{calc x '+' 1}}]", {"x": "1_000"}, "[2]"),
+        ("[{{calc x '+' 1}}]", {"x": "inf"}, "[NaN]"),
+        ("[{{#when x 'gt' 0}}T{{else}}F{{/when}}]", {"x": "nan"}, "[F]"),
+        ("[{{#when x 'eq' 255}}T{{else}}F{{/when}}]", {"x": "0xff"}, "[T]"),
+        ("[{{#when x 'eq' 1000}}T{{else}}F{{/when}}]", {"x": "1e3"}, "[T]"),
+        ("[{{#when x 'eq' 0}}T{{else}}F{{/when}}]", {"x": "  "}, "[T]"),
+        ("[{{calc 1 '/' 3}}]", {}, "[0.3333333333333333]"),
+    ],
+)
+def test_review_edge_cases_render_like_handlebars_js(template, data, expected):
+    """Cases from the review of https://github.com/OpenSemanticLab/osw-python/pull/257:
+    an invalid or missing date, NaN and Infinity in patternformat, split and
+    substring, an undefined end of substring, and Number() of strings like
+    '0xff' or 'inf'. Where Handlebars.js renders, the helpers render the same
+    and do not raise. Expected: Handlebars.js 4 with the helper source of
+    MwJson_editor.js. Not covered: a literal like 1e-7, which Handlebars.js
+    reads as a path to an undefined field and pybars does not compile."""
+    rendered = eval_compiled_handlebars_template(
+        compile_handlebars_template(template), data
+    )
+
+    assert rendered == expected
+
+
+def test_dateformat_with_z_on_an_invalid_date_raises_like_to_iso_string():
+    """toISOString() throws on an Invalid Date, so the form editor fails too."""
+    with pytest.raises(ValueError):
+        eval_compiled_handlebars_template(
+            compile_handlebars_template("{{dateformat 'Z' x}}"), {"x": "no date"}
+        )

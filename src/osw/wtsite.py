@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import threading
-import urllib
+import urllib.parse
 import xml.etree.ElementTree as et
 from copy import deepcopy
 from datetime import datetime, timedelta

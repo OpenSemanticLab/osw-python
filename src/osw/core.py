@@ -32,6 +32,7 @@ from oold.backend.interface import (
     set_resolver,
 )
 from oold.generator import Generator
+from oold.model.v1 import _types as oold_type_registry
 from oold.utils.codegen import OOLDJsonSchemaParser
 from opensemantic.v1 import OswBaseModel
 from pydantic import PydanticDeprecatedSince20
@@ -39,15 +40,6 @@ from pydantic.v1 import BaseModel, Field, PrivateAttr, create_model, validator
 from pyld import jsonld
 
 import osw.model.entity as model
-
-try:
-    # Characteristics of the released opensemantic packages derive from this
-    # class, not from the one in osw.model.entity.
-    from opensemantic.core.v1 import (
-        CharacteristicType as _OpensemanticCharacteristicType,
-    )
-except ImportError:  # pragma: no cover - optional dependency
-    _OpensemanticCharacteristicType = None
 from osw.defaults import params as default_params
 from osw.utils.code_postprocessing import (
     remove_constraints_from_forward_refs,
@@ -58,6 +50,7 @@ from osw.utils.oold import (
     AggregateGeneratedSchemasParamMode,
     aggregate_generated_schemas,
     escape_json_strings,
+    merge_deep,
     merge_generated_definitions,
 )
 from osw.utils.templates import (
@@ -68,6 +61,7 @@ from osw.utils.util import parallelize
 from osw.utils.wiki import (
     get_full_title,
     get_namespace,
+    get_osw_id,
     get_title,
     is_empty,
     namespace_from_full_title,
@@ -210,6 +204,451 @@ def read_file_if_exists(path: str) -> str:
         return f.read()
 
 
+SCHEMA_DEF_KEY = "$defs"
+"""Keyword for schema definitions, see AggregateGeneratedSchemasParam.def_key"""
+SCHEMA_GEN_DEF_KEY = "generated"
+"""Key of the generated section, see AggregateGeneratedSchemasParam.gen_def_key"""
+
+
+def remove_generated_schema_section(
+    schema: Any,
+    def_key: str = SCHEMA_DEF_KEY,
+    gen_def_key: str = SCHEMA_GEN_DEF_KEY,
+) -> Any:
+    """Removes the generated section and every reference that points to it.
+
+    aggregate_generated_schemas() merges into an existing generated section and
+    merge_deep() concatenates arrays, so a stale 'required' entry or 'type' would
+    survive every regeneration. Mirrors osl.util.postProcessPage in PageBot.js of
+    mediawiki-extensions-OpenSemanticLab, which drops the allOf entry and, with
+    generate_root_ref, the root $ref. Modifies schema in place and returns it.
+
+    A schema that is not an object is returned unchanged. get_slot_content()
+    returns whatever the slot holds, and a slot stored with a non-json content
+    model gives a string, for which raising here aborted the whole upload.
+    """
+    if not isinstance(schema, dict):
+        return schema
+    gen_def_pointer = f"#/{def_key}/{gen_def_key}"
+    defs = schema.get(def_key)
+    if isinstance(defs, dict):
+        defs.pop(gen_def_key, None)
+    # generate_root_ref=True points the root $ref at the section instead of allOf
+    if schema.get("$ref") == gen_def_pointer:
+        del schema["$ref"]
+    if isinstance(schema.get("allOf"), list):
+        schema["allOf"] = [
+            entry
+            for entry in schema["allOf"]
+            if not (isinstance(entry, dict) and entry.get("$ref") == gen_def_pointer)
+        ]
+    return schema
+
+
+CATEGORY_CATEGORY_UUID = "89aafe6d-ae5a-4f29-97ff-df7736d4cab6"
+CATEGORY_ENTITY_UUID = "ce353767-c628-45bd-9d88-d6eb3009aec0"
+# the definitions section mode is selected when this template is in the list
+CHARACTERISTIC_TYPE_TITLE = "Category:OSWffe74f291d354037b318c422591c5023"
+
+
+def _title_from_schema_ref(ref: Any) -> Optional[str]:
+    """Page title of a $ref to a category schema, None for any other $ref.
+
+    Accepts '/wiki/Category:X?action=raw&slot=jsonschema' and
+    '.../Special:SlotResolver/Category/X.slot_jsonschema.json'.
+    """
+    if not isinstance(ref, str) or ref.startswith("#"):
+        return None
+    path = ref.split("?")[0]
+    match = re.search(r"/Special:SlotResolver/([^/]+)/(.+)\.slot_[a-z]+\.json$", path)
+    if match:
+        return f"{match.group(1)}:{match.group(2)}"
+    match = re.search(r"/wiki/(Category:[^/]+)$", path)
+    if match:
+        return match.group(1)
+    if re.fullmatch(r"Category:[^/]+", path):
+        return path
+    return None
+
+
+def collect_category_template_titles(
+    get_pages, meta_category_titles: List[str]
+) -> List[str]:
+    """Titles of the category templates the wiki form editor applies.
+
+    Mirrors the editor: the schema of the meta categories is bundled, the uuid of
+    every schema is collected after the schemas below it (allOf, oneOf, anyOf,
+    definitions, $defs, every entry of properties and the items of each property
+    are followed in this order, so the most generic schema comes first) and the
+    result starts with Category:Category. A referenced schema is followed only
+    at its first occurrence, like in a bundled schema.
+    Category:Category and Category:Entity are not collected. Follows
+    osl.util.postProcessPage (PageBot.js) with editor.jsonschema.subschemas_uuids
+    (MwJson_schema.js, _preprocess) in mediawiki-extensions-OpenSemanticLab and
+    mediawiki-extensions-MwJson. A '/wiki/<title>?action=raw' reference is
+    followed only for category pages, e.g. '/wiki/JsonSchema:Label?action=raw'
+    is not followed. A 'Special:SlotResolver' reference is followed for any page.
+
+    Parameters
+    ----------
+    get_pages
+        callable that returns the page objects for a list of titles
+    meta_category_titles
+        titles of the meta categories, e.g. ["Category:Category"]
+    """
+    templates = ["Category:Category"]
+    schema_cache: Dict[str, dict] = {}
+    visited = set()
+
+    def schema_of(title: str) -> dict:
+        if title not in schema_cache:
+            schema = {}
+            for page in get_pages([title]):
+                if page.title == title:
+                    schema = page.get_slot_content("jsonschema") or {}
+            if not schema:
+                _logger.warning(
+                    f"No jsonschema found for {title}. Its templates are not "
+                    "applied, which can select the wrong schema generation mode."
+                )
+            schema_cache[title] = schema
+        return schema_cache[title]
+
+    def walk(schema: Any) -> None:
+        if not isinstance(schema, dict):
+            return
+        ref_title = _title_from_schema_ref(schema.get("$ref"))
+        if ref_title is not None:
+            # a bundled schema is included once, later refs point to it
+            if ref_title not in visited:
+                visited.add(ref_title)
+                walk(schema_of(ref_title))
+            return
+        for key in ("allOf", "oneOf", "anyOf"):
+            sub = schema.get(key)
+            for entry in sub if isinstance(sub, list) else [sub]:
+                walk(entry)
+        for key in ("definitions", "$defs"):
+            if isinstance(schema.get(key), dict):
+                for entry in schema[key].values():
+                    walk(entry)
+        if isinstance(schema.get("properties"), dict):
+            for entry in schema["properties"].values():
+                walk(entry)
+                if isinstance(entry, dict):
+                    walk(entry.get("items"))
+        uuid = schema.get("uuid")
+        if uuid and uuid not in (CATEGORY_CATEGORY_UUID, CATEGORY_ENTITY_UUID):
+            title = "Category:" + get_osw_id(uuid)
+            if title not in templates:
+                templates.append(title)
+
+    for title in meta_category_titles:
+        visited.add(title)
+        walk(schema_of(title))
+    return templates
+
+
+_GENERATED_REFERENCE = re.compile(r"/wiki/[^?#]*\?action=raw&slot=jsonschema")
+
+
+def is_generated_schema_reference(entry: Any) -> bool:
+    """Whether an @context entry has the form a schema template writes.
+
+    The templates write /wiki/<title>?action=raw&slot=jsonschema, also for a
+    broken title, e.g. the single characters osw-python rendered from a string
+    subclass_of before it iterated strings like Handlebars.js. Any other string,
+    including a reference with a fragment, is hand written.
+    """
+    return isinstance(entry, str) and _GENERATED_REFERENCE.fullmatch(entry) is not None
+
+
+def apply_generated_jsonld_context(
+    schema: dict, generated_contexts: List[Any], had_generated_section: bool
+) -> None:
+    """Replaces the generated part of the root @context, keeps the manual part.
+
+    Port of osl.util.applyGeneratedJsonLdContext in PageBot.js. JSON-LD needs
+    the @context at the root, so the generated and the manual entries share one
+    array. Contract: the generated entries come first, the parent and
+    characteristic schema references followed by the generated object, which is
+    the first object of the array. Every entry after it is manual. A later term
+    definition replaces an earlier one, so the manual entries override the
+    generated ones, like every other root member overrides $defs/generated.
+
+    The generated prefix, up to and including the first object, is rebuilt from
+    generated_contexts on every save. Only a string of the form the templates
+    write counts as generated (is_generated_schema_reference), wherever it
+    stands: it is removed and the new references take the place of the first
+    old one. Any other string, e.g. a hand-written "https://schema.org/", is
+    manual and stays in its place. Without a generated section the schema was never generated
+    in this layout: its first object is manual and is kept. A string or object
+    @context counts as an array with one entry. Modifies schema in place.
+    """
+    existing = schema.get("@context")
+    if isinstance(existing, list):
+        entries = existing
+    else:
+        entries = [existing] if existing else []
+    first_object = next(
+        (i for i, entry in enumerate(entries) if isinstance(entry, dict)), None
+    )
+    if first_object is None:
+        prefix, manual = entries, []
+    elif had_generated_section:
+        prefix, manual = entries[:first_object], entries[first_object + 1 :]
+        dropped = set(entries[first_object]) - {
+            key
+            for context in generated_contexts
+            for entry in (context if isinstance(context, list) else [context])
+            if isinstance(entry, dict)
+            for key in entry
+        }
+        if dropped:
+            _logger.warning(
+                "@context mappings in the generated object that no template "
+                f"produces are replaced: {sorted(dropped)}. A manual mapping "
+                "belongs in an object after the first one."
+            )
+    else:
+        prefix, manual = entries[:first_object], entries[first_object:]
+
+    references: List[str] = []
+    generated_object: dict = {}
+    for context in generated_contexts:
+        for entry in context if isinstance(context, list) else [context]:
+            if isinstance(entry, dict):
+                generated_object = merge_deep(generated_object, entry)
+            elif entry and entry not in references:
+                references.append(entry)
+
+    rebuilt: List[Any] = []
+    placed = False
+    for entry in prefix:
+        if is_generated_schema_reference(entry):
+            if not placed:
+                rebuilt.extend(references)
+                placed = True
+        else:
+            rebuilt.append(entry)
+    if not placed:
+        rebuilt.extend(references)
+    manual = [entry for entry in manual if not is_generated_schema_reference(entry)]
+    schema["@context"] = [*rebuilt, generated_object, *manual]
+
+
+PROMOTED_TO_ROOT = frozenset({
+    "title",
+    "title*",
+    "description",
+    "description*",
+    "@context",
+    "$defs",
+    "allOf",
+    "$ref",
+    "$comment",
+})
+"""Root members the generation writes on purpose, or that the spec requires there"""
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """Equality of JSON values like mwjson.util.deepEqual: true is not 1."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right)
+        )
+    return left == right
+
+
+def strip_root_members_equal_to_generated(
+    root_schema: dict, generated_schema: dict
+) -> bool:
+    """Removes root members whose value the generated section reproduces.
+
+    For the one save that moves a schema from the root level layout to the
+    definitions section layout. Before that layout the templates wrote their
+    output to the root, so the root holds a copy of it next to the hand written
+    schema. From the next save on that copy overrides $defs/generated, and a
+    template change has no effect.
+
+    Only a value the current templates still produce at the same path is
+    removed, so a deliberate override is kept. Arrays are compared element by
+    element, like the readers merge them: an entry the generated array also
+    holds is removed, the rest stays. A value at a generated path that differs
+    cannot be told from an override and is kept. Modifies root_schema in place
+    and returns True when anything was removed.
+    """
+    removed = False
+
+    def strip(target: dict, generated: dict, is_root: bool) -> None:
+        nonlocal removed
+        for key in list(generated):
+            if (is_root and key in PROMOTED_TO_ROOT) or key not in target:
+                continue
+            value, generated_value = target[key], generated[key]
+            if isinstance(value, dict) and isinstance(generated_value, dict):
+                strip(value, generated_value, False)
+                if not value:
+                    del target[key]
+                    removed = True
+            elif isinstance(value, list) and isinstance(generated_value, list):
+                kept = [
+                    entry
+                    for entry in value
+                    if not any(_json_equal(entry, g) for g in generated_value)
+                ]
+                if len(kept) != len(value):
+                    removed = True
+                    if kept:
+                        target[key] = kept
+                    else:
+                        del target[key]
+            elif _json_equal(value, generated_value):
+                del target[key]
+                removed = True
+
+    strip(root_schema, generated_schema, True)
+    return removed
+
+
+def strip_root_identity_members(root_schema: dict, generated_schema: dict) -> bool:
+    """Removes the page identity from the root when the generated section defines it.
+
+    Port of osl.util.stripRootIdentityMembers in PageBot.js. The root holds the
+    hand-written schema and wins over the generated section, also where it covers
+    a generated member only partially, so root members are not removed because
+    the generated section defines them too. Two exceptions, both left at root by
+    schemas from before the definitions section mode and inherited by a copied
+    category: the page identity, 'uuid' and the default of properties.type, which
+    derives from the page, so a differing root value is always wrong and an equal
+    one changes nothing, and root allOf refs that the generated section repeats,
+    which add nothing to the conjunction but keep a parent after it was removed
+    from subclass_of. Modifies root_schema in place and returns True when anything
+    was removed.
+    """
+    removed = False
+    if "uuid" in root_schema and "uuid" in generated_schema:
+        del root_schema["uuid"]
+        removed = True
+    root_type = (root_schema.get("properties") or {}).get("type")
+    generated_type = (generated_schema.get("properties") or {}).get("type")
+    if (
+        isinstance(root_type, dict)
+        and "default" in root_type
+        and isinstance(generated_type, dict)
+        and "default" in generated_type
+    ):
+        del root_type["default"]
+        removed = True
+        # the containers only existed to hold the default, so drop them too
+        if not root_type:
+            del root_schema["properties"]["type"]
+        if not root_schema["properties"]:
+            del root_schema["properties"]
+    generated_allof = generated_schema.get("allOf")
+    generated_refs = [
+        e["$ref"]
+        for e in (generated_allof if isinstance(generated_allof, list) else [])
+        if isinstance(e, dict) and e.get("$ref")
+    ]
+    if isinstance(root_schema.get("allOf"), list) and generated_refs:
+        kept = [
+            e
+            for e in root_schema["allOf"]
+            # only a bare {"$ref": ...}: an entry with further keys such as
+            # title or options carries hand-written content
+            if not (
+                isinstance(e, dict) and e.get("$ref") in generated_refs and len(e) == 1
+            )
+        ]
+        if len(kept) != len(root_schema["allOf"]):
+            root_schema["allOf"] = kept
+            removed = True
+    return removed
+
+
+def _local_pointer_target(schema: dict, ref: Any) -> Optional[dict]:
+    """Return the dict a local JSON pointer ('#/...') points to in the schema
+    document, or None if the pointer is not local, bare, or unresolvable."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    node = schema
+    for token in ref[2:].split("/"):
+        token = token.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or token not in node:
+            return None
+        node = node[token]
+    return node if isinstance(node, dict) else None
+
+
+def _resolve_local_root_pointers(schema: dict, document: Optional[dict] = None) -> dict:
+    """Inline local JSON pointers ('#/...') held by the root '$ref' or by entries
+    of the root 'allOf' of a schema.
+
+    The code generator copies the root of a referenced schema into the referencing
+    node, where a local pointer would be looked up in the wrong document. The
+    pointer target is merged first, the keys of the node holding the pointer win
+    (as in resolveSchema of MwJson_util.js). Unresolvable pointers, remote
+    references and a pointer that repeats (cycle) are left unchanged. '$defs' is
+    kept. The input is not modified.
+
+    Pointers are looked up in 'document' if given (e.g. the page schema when
+    'schema' is its '$defs/generated' section), otherwise in 'schema'.
+
+    Limit: local pointers in the root 'anyOf'/'oneOf', in 'properties' and in
+    content that was inlined from a target are not resolved.
+    """
+    schema = deepcopy(schema)
+    resolved = set()
+    while True:
+        lookup = schema if document is None else document
+        ref = schema.get("$ref")
+        target = _local_pointer_target(lookup, ref)
+        if target is not None:
+            if ref in resolved:
+                break
+            resolved.add(ref)
+            rest = {k: v for k, v in schema.items() if k != "$ref"}
+            schema = merge_deep(deepcopy(target), rest)
+            continue
+        all_of = schema.get("allOf")
+        if not isinstance(all_of, list):
+            break
+        refs = [
+            entry["$ref"]
+            for entry in all_of
+            if isinstance(entry, dict)
+            and _local_pointer_target(lookup, entry.get("$ref")) is not None
+        ]
+        if not refs or any(r in resolved for r in refs):
+            break
+        base: dict = {}
+        kept = []
+        for entry in all_of:
+            target = (
+                _local_pointer_target(lookup, entry.get("$ref"))
+                if isinstance(entry, dict)
+                else None
+            )
+            if target is None:
+                kept.append(entry)
+                continue
+            resolved.add(entry["$ref"])
+            entry_rest = {k: v for k, v in entry.items() if k != "$ref"}
+            base = merge_deep(base, merge_deep(deepcopy(target), entry_rest))
+        rest = {k: v for k, v in schema.items() if k != "allOf"}
+        if kept:
+            rest["allOf"] = kept
+        schema = merge_deep(base, rest)
+    return schema
+
+
 # Reusable type definitions
 class OverwriteOptions(Enum):
     """Options for overwriting properties"""
@@ -242,6 +681,46 @@ class AddOverwriteClassOptions(Enum):
 
 
 OVERWRITE_CLASS_OPTIONS = Union[OverwriteOptions, AddOverwriteClassOptions]
+
+
+def _explicitly_set_empty(entity: OswBaseModel, jsondata: dict) -> dict:
+    """Returns the top-level jsondata entries the caller set to an empty value.
+
+    remove_empty() cannot tell an empty value that was assigned on purpose from
+    one that is merely a default, so it strips both. Assigning an empty value is
+    how a property gets cleared, though: the merge in _apply_overwrite_policy()
+    starts from the remote content, so a local key that was stripped leaves the
+    remote value in place and the property can never be emptied. pydantic records
+    the fields that were explicitly supplied in __fields_set__, which is enough to
+    keep those and drop the rest.
+
+    Parameters
+    ----------
+    entity:
+        The entity the jsondata was serialized from
+    jsondata:
+        The serialized entity, before remove_empty() has been applied
+
+    Returns
+    -------
+    result:
+        The subset of jsondata that is empty but was explicitly set
+    """
+    fields_set = getattr(entity, "__fields_set__", None)
+    if not fields_set:
+        return {}
+    fields = getattr(entity, "__fields__", {})
+    keys = set()
+    for name in fields_set:
+        # json() is called without by_alias, so the key is the field name. Accept
+        # the alias too, so that a field declared with one (model.PrefectFlow
+        # names 'schema_' after 'schema') is matched either way.
+        keys.add(name)
+        if name in fields:
+            keys.add(fields[name].alias)
+    return {
+        key: value for key, value in jsondata.items() if key in keys and is_empty(value)
+    }
 
 
 class OSW(BaseModel):
@@ -631,24 +1110,36 @@ class OSW(BaseModel):
         first = True
         last = False
         results = []
-        for schema_title in fetchSchemaParam.schema_title:
-            last = schema_title == fetchSchemaParam.schema_title[-1]
-            mode = fetchSchemaParam.mode
-            if not first:  # 'replace' makes only sense for the first schema
-                mode = "append"
-            res = self._fetch_schema(
-                OSW._FetchSchemaParam(
-                    schema_title=schema_title,
-                    mode=mode,
-                    final=last,
-                    generate_annotations=fetchSchemaParam.generate_annotations,
-                    generator_options=fetchSchemaParam.generator_options,
-                    offline_pages=fetchSchemaParam.offline_pages,
-                    result_model_path=fetchSchemaParam.result_model_path,
+        # the page cache is enabled once for the whole operation, because the same
+        # schema pages are read repeatedly while $refs are resolved. The state is
+        # taken and restored here and not per schema title: _fetch_schema would
+        # snapshot the state its own predecessor has already changed. The restore
+        # runs in a finally block so that an early return or an exception in
+        # _fetch_schema cannot leave the cache enabled for the rest of the process.
+        site_cache_state = self.site.get_cache_enabled()
+        self.site.enable_cache()
+        try:
+            for schema_title in fetchSchemaParam.schema_title:
+                last = schema_title == fetchSchemaParam.schema_title[-1]
+                mode = fetchSchemaParam.mode
+                if not first:  # 'replace' makes only sense for the first schema
+                    mode = "append"
+                res = self._fetch_schema(
+                    OSW._FetchSchemaParam(
+                        schema_title=schema_title,
+                        mode=mode,
+                        final=last,
+                        generate_annotations=fetchSchemaParam.generate_annotations,
+                        generator_options=fetchSchemaParam.generator_options,
+                        offline_pages=fetchSchemaParam.offline_pages,
+                        result_model_path=fetchSchemaParam.result_model_path,
+                    )
                 )
-            )
-            results.append(res)
-            first = False
+                results.append(res)
+                first = False
+        finally:
+            if not site_cache_state:
+                self.site.disable_cache()  # restore original state
 
         # merge unique results and return
         merged_result = OSW.FetchSchemaResult(
@@ -729,9 +1220,13 @@ class OSW(BaseModel):
         ----------
         fetchSchemaParam
             See FetchSchemaParam, by default None
+
+        Notes
+        -----
+        The page cache is enabled and restored by the calling fetch_schema(), not
+        here. This method is called once per schema title and recursively per $ref,
+        so a snapshot taken here would read the state a previous call has set.
         """
-        site_cache_state = self.site.get_cache_enabled()
-        self.site.enable_cache()
         if fetchSchemaParam is None:
             fetchSchemaParam = OSW._FetchSchemaParam()
         schema_title = fetchSchemaParam.schema_title
@@ -767,8 +1262,17 @@ class OSW(BaseModel):
         else:
             schema_str = ""
             if page.get_slot_content("jsonschema"):
-                schema = merge_generated_definitions(
-                    deepcopy(page.get_slot_content("jsonschema"))
+                schema = deepcopy(page.get_slot_content("jsonschema"))
+                generated = (schema.get("$defs") or {}).get("generated")
+                if isinstance(generated, dict):
+                    # resolve pointers of the generated section first, since
+                    # merge_generated_definitions drops its '$ref' when the
+                    # root holds '$ref': '#/$defs/generated'
+                    schema["$defs"]["generated"] = _resolve_local_root_pointers(
+                        generated, document=schema
+                    )
+                schema = _resolve_local_root_pointers(
+                    merge_generated_definitions(schema)
                 )
                 schema_str = json.dumps(schema)
         if (schema_str is None) or (schema_str == ""):
@@ -1207,8 +1711,6 @@ class OSW(BaseModel):
                 # reload the updated module, restoring the previous content if
                 # the generated model turns out not to be importable
                 reload_module_or_restore(model, result_model_path, previous_content)
-                if not site_cache_state:
-                    self.site.disable_cache()  # restore original state
 
         return OSW.FetchSchemaResult(
             fetched_schema_titles=fetchSchemaParam.fetched_schema_titles,
@@ -1390,44 +1892,136 @@ class OSW(BaseModel):
                 entity = None
                 schemas = []
                 schemas_fetched = True
+                # maps a category (page title, e.g. "Category:OSW...") to the
+                # class to use for it, either an already registered class (e.g. a
+                # packaged model class) or a freshly compiled one
+                category_to_cls: Dict[str, Type[model.Entity]] = {}
                 jsondata = page.get_slot_content("jsondata")
                 if param.remove_empty:
                     remove_empty(jsondata)
                 if jsondata:
                     for category in jsondata["type"]:
-                        schema = (
-                            self.site
-                            .get_page(
-                                WtSite.GetPageParam(
-                                    titles=[category], offline_pages=param.offline_pages
-                                )
-                            )
-                            .pages[0]
-                            .get_slot_content("jsonschema")
-                        )
-                        schemas.append(schema)
-                        # generate model if not already exists
-                        cls_name: str = schema["title"]
-                        # If a schema_to_use is provided, we do not need to check if
-                        #  the model exists
-                        if not param.model_to_use:
-                            if not hasattr(model, cls_name):
-                                if param.autofetch_schema:
-                                    self.fetch_schema(
-                                        OSW.FetchSchemaParam(
-                                            schema_title=category,
-                                            mode="append",
-                                            offline_pages=param.offline_pages,
-                                        )
+                        # one unusable category must not end the whole call
+                        try:
+                            schema = (
+                                self.site
+                                .get_page(
+                                    WtSite.GetPageParam(
+                                        titles=[category],
+                                        offline_pages=param.offline_pages,
                                     )
-                            if not hasattr(model, cls_name):
-                                schemas_fetched = False
-                                _logger.error(
-                                    f"Model {cls_name} not found. Schema {category} "
-                                    f"needs to be fetched first."
                                 )
+                                .pages[0]
+                                .get_slot_content("jsonschema")
+                            )
+                            schemas.append(schema)
+                            # generate model if not already exists
+                            cls_name: str = schema["title"]
+                            # If a schema_to_use is provided, we do not need to check if
+                            #  the model exists
+                            if not param.model_to_use:
+                                # Prefer a class already registered for this category
+                                # IRI (e.g. a packaged model class) over compiling a
+                                # new one. Compiling one anyway would take over the
+                                # oold type registry entry for this category and hide
+                                # the packaged class' typed fields/helpers.
+                                registered_cls = oold_type_registry.get(category)
+                                # Controllers and result wrappers (e.g.
+                                #  WikiFileController, UploadFileResult) inherit
+                                #  their category IRI from the model class they
+                                #  extend, and the registry keeps whichever class
+                                #  was defined last. Such a specialization asks for
+                                #  fields a plain page's jsondata does not carry, so
+                                #  prefer the canonical class from osw.model.entity
+                                #  over a subclass of it.
+                                canonical_cls = getattr(model, cls_name, None)
+                                if (
+                                    registered_cls is not None
+                                    # the schema title can also name a module
+                                    #  attribute that is not a class
+                                    and isinstance(canonical_cls, type)
+                                    and registered_cls is not canonical_cls
+                                    and issubclass(registered_cls, canonical_cls)
+                                ):
+                                    _logger.debug(
+                                        f"Ignoring '{registered_cls}' registered for "
+                                        f"category '{category}': it specializes "
+                                        f"'{canonical_cls}', which is used instead."
+                                    )
+                                    registered_cls = None
+                                if registered_cls is not None:
+                                    category_to_cls[category] = registered_cls
+                                else:
+                                    if not hasattr(model, cls_name):
+                                        if param.autofetch_schema:
+                                            self.fetch_schema(
+                                                OSW.FetchSchemaParam(
+                                                    schema_title=category,
+                                                    mode="append",
+                                                    offline_pages=param.offline_pages,
+                                                )
+                                            )
+                                    if not hasattr(model, cls_name):
+                                        schemas_fetched = False
+                                        _logger.error(
+                                            f"Model {cls_name} not found. Schema "
+                                            f"{category} needs to be fetched first."
+                                        )
+                                    else:
+                                        generated_cls = getattr(model, cls_name)
+                                        # The class we are about to use may have just
+                                        # claimed (or may already hold) the registry
+                                        # slot for this category. If a different class
+                                        # is registered for it, someone's registration
+                                        # was silently overwritten - do not raise, but
+                                        # make sure this does not pass silently.
+                                        conflicting_cls = oold_type_registry.get(
+                                            category
+                                        )
+                                        if (
+                                            conflicting_cls is not None
+                                            and conflicting_cls is not generated_cls
+                                            # the slot holder specializes
+                                            #  generated_cls, e.g. a controller
+                                            #  that inherits the category IRI:
+                                            #  the case the guard above expects,
+                                            #  not a conflict. A fetch can leave
+                                            #  a non-class under the schema title.
+                                            and not (
+                                                isinstance(generated_cls, type)
+                                                and issubclass(
+                                                    conflicting_cls, generated_cls
+                                                )
+                                            )
+                                        ):
+                                            _logger.warning(
+                                                f"Class '{generated_cls}' generated for "
+                                                f"category '{category}' claims the oold "
+                                                f"type registry slot already held by a "
+                                                f"different class '{conflicting_cls}'."
+                                            )
+                                        category_to_cls[category] = generated_cls
+                        except Exception as e:
+                            schemas_fetched = False
+                            _logger.error(
+                                f"Error reading the schema of category "
+                                f"{category} for page {page.title}: {e}"
+                            )
+                            continue
                 if not schemas_fetched:
                     continue
+                # fetch_schema() reloads osw.model.entity, which replaces every
+                #  class defined there, so a class picked before a later fetch in
+                #  the loop above may be out of date: take the current object
+                for category, chosen_cls in category_to_cls.items():
+                    # a non-class is left for the construction below to reject
+                    if (
+                        isinstance(chosen_cls, type)
+                        and chosen_cls.__module__ == model.__name__
+                    ):
+                        category_to_cls[category] = getattr(
+                            model, chosen_cls.__name__, chosen_cls
+                        )
 
                 try:
                     if param.model_to_use:
@@ -1437,13 +2031,15 @@ class OSW(BaseModel):
                         _logger.error("no schema defined")
 
                     elif len(schemas) == 1:
-                        cls: Type[model.Entity] = getattr(model, schemas[0]["title"])
+                        # category_to_cls is fully populated for every category
+                        # that reached this point (see the loop above)
+                        cls: Type[model.Entity] = category_to_cls[jsondata["type"][0]]
                         entity: model.Entity = cls(**jsondata)
 
                     else:
                         bases = []
-                        for schema in schemas:
-                            bases.append(getattr(model, schema["title"]))
+                        for category in jsondata["type"]:
+                            bases.append(category_to_cls[category])
                         cls = create_model("Test", __base__=tuple(bases))
                         entity: model.Entity = cls(**jsondata)
                 except Exception as e:
@@ -1570,6 +2166,19 @@ class OSW(BaseModel):
                     f"'{self.overwrite.value}', which acts on the entity as a "
                     f"whole. Use an OverwriteOptions value for 'overwrite'."
                 )
+            if self.per_property:
+                unknown = [
+                    key for key in self.per_property if key not in self.model.__fields__
+                ]
+                if unknown:
+                    # validate_per_property() only runs at construction and when
+                    # 'per_property' itself is assigned. Reassigning 'model' would
+                    # otherwise just drop the now-unknown keys from the rebuilt
+                    # mapping, leaving a setting that silently never applies.
+                    raise ValueError(
+                        f"Property not found in model '{self.model.__name__}': "
+                        f"{', '.join(unknown)}"
+                    )
             per_property_ = self.per_property or {}
             self._per_property = {
                 field_name: per_property_.get(field_name, self.overwrite)
@@ -1636,6 +2245,51 @@ class OSW(BaseModel):
                     model=self.entity.__class__,
                     overwrite=self.policy,
                 )
+
+    def _check_property_title_unchanged(
+        self, entity: model.Entity, entity_title: str
+    ) -> None:
+        """Raises if a property page with the uuid of 'entity' exists under another
+        title, since writing would create a second property page with that uuid.
+
+        Parameters
+        ----------
+        entity
+            The property entity about to be stored
+        entity_title
+            The full target page title, e.g. 'Property:HasName'
+
+        Raises
+        ------
+        ValueError
+            If the wiki holds the uuid on a differing 'Property:' page
+        """
+        uuid = getattr(entity, "uuid", None)
+        if not uuid:
+            return
+
+        def normalize(full_title: str) -> str:
+            # MediaWiki: '_' equals ' ' and the first character is case-insensitive
+            namespace, _sep, name = full_title.replace("_", " ").partition(":")
+            return f"{namespace}:{name[:1].upper()}{name[1:]}"
+
+        # the base Entity @context maps uuid to the SMW property HasUuid
+        existing = self.site.semantic_search(f"[[HasUuid::{uuid!s}]]")
+        existing = [t for t in existing if t.startswith("Property:")]
+        differing = [t for t in existing if normalize(t) != normalize(entity_title)]
+        if not differing:
+            return
+        existing_str = ", ".join(f"'{t}'" for t in differing)
+        raise ValueError(
+            f"Cannot store property with uuid {uuid}: the wiki already holds it "
+            f"as {existing_str}, but the target title is '{entity_title}'. "
+            "Writing would create a second property page with the same uuid, "
+            "which happens when 'name' (or 'meta.wiki_page.title') changed. "
+            "If a replacement/rename of the property is intended, move the page "
+            f"'{differing[0]}' to '{entity_title}' in the wiki first, then repeat "
+            "the update. Otherwise keep the original 'name', or pass the existing "
+            "title in 'meta.wiki_page.title'."
+        )
 
     @staticmethod
     def _apply_overwrite_policy(param: OSW._ApplyOverwriteParam) -> WtPage:
@@ -1712,7 +2366,14 @@ class OSW(BaseModel):
         # We want those not to be listed as keys
         local_content["jsondata"] = json.loads(param.entity.json(exclude_none=True))
         if param.remove_empty:
+            # an empty value the caller assigned on purpose is how a property gets
+            # cleared, so it has to survive remove_empty() and reach the merge
+            # below, where step c) can let it win over the remote value
+            explicitly_set_empty = _explicitly_set_empty(
+                param.entity, local_content["jsondata"]
+            )
             remove_empty(local_content["jsondata"])
+            local_content["jsondata"].update(explicitly_set_empty)
         if param.debug:
             _logger.debug(f"'local_content': {local_content!s}")
         # Apply the overwrite logic
@@ -1781,9 +2442,28 @@ class OSW(BaseModel):
         overwrite_per_class: Optional[List[OSW.OverwriteClassParam]] = None
         """A list of OverwriteClassParam objects. If a class specific overwrite setting
         is set, this setting is used.
+
+        Each object is copied when it is validated into this parameter, so it is a
+        snapshot taken here: configure a policy fully before passing it, since
+        mutating it afterwards no longer affects this StoreEntityParam.
+
+        A class is identified by its OSW type. A subclass that does not redefine
+        'type' therefore shares its parent's policy and cannot be given one of its
+        own. Generated model classes always redefine it; hand-written subclasses
+        such as the file controllers do not.
         """
         remove_empty: Optional[bool] = True
-        """If true, remove key with an empty string value from the jsondata."""
+        """If true, remove key with an empty string value from the jsondata.
+
+        A top-level property that was explicitly assigned an empty value is kept
+        rather than stripped, so that '', [] or {} reaches the merge. Whether it
+        then clears the stored value still depends on the overwrite setting for
+        that property: 'true' clears it, 'only empty' clears it only if the stored
+        value is empty too, and 'false' (or 'keep existing', the default) leaves
+        the stored value in place.
+
+        Assign None instead of an empty value for 'not known', otherwise the
+        property is cleared on the wiki."""
         change_id: Optional[str] = None
         """ID to document the change. Entities within the same store_entity() call will
         share the same change_id. This parameter can also be used to link multiple
@@ -1806,11 +2486,9 @@ class OSW(BaseModel):
         seconds later if a page is reported as missing. If the query itself fails,
         the pages are reported as stored and an error is logged. Has no effect if
         'offline' is True."""
-        _overwrite_per_class: Dict[str, Dict[str, OSW.OverwriteClassParam]] = (
-            PrivateAttr()
-        )
-        """Private attribute, for internal use only. Use 'overwrite_per_class'
-        instead."""
+        _overwrite_per_class: Dict[str, OSW.OverwriteClassParam] = PrivateAttr()
+        """Private attribute, for internal use only. Maps the OSW type of a model
+        class to its policy. Use 'overwrite_per_class' instead."""
 
         def __init__(self, **data):
             super().__init__(**data)
@@ -1836,22 +2514,32 @@ class OSW(BaseModel):
                 )
             if self.overwrite is None:
                 self.overwrite = self.__fields__["overwrite"].get_default()
-            self._overwrite_per_class = {"by name": {}, "by type": {}}
+            self._overwrite_per_class = {}
             if self.overwrite_per_class is not None:
                 for param in self.overwrite_per_class:
-                    model_name = param.model.__name__
                     model_type = param.model.__fields__["type"].get_default()[0]
-                    if (
-                        model_name in self._overwrite_per_class["by name"].keys()
-                        or model_type in self._overwrite_per_class["by type"].keys()
-                    ):
+                    declared = self._overwrite_per_class.get(model_type)
+                    if declared is not None:
+                        other = declared.model
+                        detail = ""
+                        # issubclass(X, X) is True, so the same class declared
+                        # twice would otherwise be blamed on inheritance
+                        if param.model is not other and (
+                            issubclass(param.model, other)
+                            or issubclass(other, param.model)
+                        ):
+                            detail = (
+                                " A subclass that does not redefine 'type' inherits "
+                                "it, so store_entity() cannot tell the two apart. "
+                                "Declare a single OverwriteClassParam for both."
+                            )
                         raise ValueError(
-                            f"More than one OverwriteClassParam for the class "
-                            f"'{model_type}' ({model_name}) has been passed in the "
-                            f"list to 'overwrite_per_class'!"
+                            f"More than one OverwriteClassParam for the type "
+                            f"'{model_type}' has been passed in the list to "
+                            f"'overwrite_per_class': '{other.__name__}' and "
+                            f"'{param.model.__name__}'.{detail}"
                         )
-                    self._overwrite_per_class["by name"][model_name] = param
-                    self._overwrite_per_class["by type"][model_type] = param
+                    self._overwrite_per_class[model_type] = param
 
     class StoreEntityResult(OswBaseModel):
         """Result of store_entity()"""
@@ -1859,8 +2547,13 @@ class OSW(BaseModel):
         change_id: str
         """The ID of the change"""
         pages: Dict[str, WtPage]
-        """The pages that have been successfully stored, keyed by full page title.
-        On partial failure this contains only the successfully-stored pages."""
+        """The pages that have been successfully processed, keyed by full page title.
+        On partial failure this contains only the successfully-processed pages.
+        Includes the pages listed in 'skipped', which were left untouched."""
+        skipped: Dict[str, WtPage] = {}
+        """Existing pages that were not written because the applicable overwrite
+        setting was 'keep existing', keyed by full page title. These also appear in
+        'pages'; subtract them to get the pages that were actually written."""
         failed: Dict[str, Exception] = {}
         """Entities that could not be stored, mapped to the exception that caused the
         failure. Empty on full success. The key is the full page title where one could
@@ -1875,13 +2568,20 @@ class OSW(BaseModel):
         """Raised by store_entity() when one or more entities could not be stored.
 
         Carries the partial ``StoreEntityResult`` so callers can learn exactly which
-        entities were written (``stored`` / ``result.pages``) and which failed
-        (``failed`` / ``result.failed``) without a separate existence query.
+        entities were written (``stored``), which existed already and were left
+        untouched by 'keep existing' (``skipped``), and which failed (``failed`` /
+        ``result.failed``) without a separate existence query.
         """
 
         def __init__(self, result: OSW.StoreEntityResult):
             self.result = result
-            self.stored = list(result.pages.keys())
+            # a page kept by 'keep existing' was not written, so it does not
+            # belong in 'stored'. 'result.pages' still lists it, for callers
+            # that only care about which entities are on the wiki afterwards.
+            self.skipped = list(result.skipped.keys())
+            self.stored = [
+                title for title in result.pages if title not in result.skipped
+            ]
             self.failed = result.failed
             total = len(result.pages) + len(result.failed)
             failed_titles = ", ".join(result.failed.keys())
@@ -1979,37 +2679,39 @@ class OSW(BaseModel):
 
         max_index = len(param.entities)
         created_pages = {}
+        skipped_pages = {}
         edited_titles = set()
         """Titles of the pages an edit was sent for, to be verified below."""
 
         meta_category_templates = {}
+        definitions_section = False
         if param.namespace == "Category":
             meta_category_titles = param.meta_category_title
             if not isinstance(meta_category_titles, list):
                 meta_category_titles = [meta_category_titles]
-            meta_category_template_strs = {}
-            # We have to do this iteratively to support meta categories inheritance
-            while meta_category_titles is not None and len(meta_category_titles) > 0:
-                meta_categories = self.site.get_page(
-                    WtSite.GetPageParam(titles=meta_category_titles)
-                ).pages
-                for meta_category in meta_categories:
-                    meta_category_template_strs[meta_category.title] = (
-                        meta_category.get_slot_content("schema_template")
-                    )
 
-                meta_category_titles = meta_category.get_slot_content("jsondata").get(
-                    "subclass_of"
-                )
+            def get_pages(titles):
+                return self.site.get_page(WtSite.GetPageParam(titles=titles)).pages
 
-            for title in meta_category_template_strs.keys():
-                meta_category_template_str = meta_category_template_strs[title]
-                if meta_category_template_str:
-                    meta_category_templates[title] = compile_handlebars_template(
-                        meta_category_template_str
+            # The templates follow the allOf chain of the schema of the meta
+            # categories, like the form editor does. subclass_of is not used:
+            # Category:Category has no subclass_of but an allOf to CharacteristicType
+            template_titles = collect_category_template_titles(
+                get_pages, meta_category_titles
+            )
+            for page in get_pages(template_titles):
+                template_str = page.get_slot_content("schema_template")
+                if template_str:
+                    meta_category_templates[page.title] = compile_handlebars_template(
+                        template_str
                     )
-            # inverse order to have the most generic template first
-            meta_category_templates = dict(reversed(meta_category_templates.items()))
+            definitions_section = CHARACTERISTIC_TYPE_TITLE in template_titles
+            # keep the order of the list, the most generic template first
+            meta_category_templates = {
+                t: meta_category_templates[t]
+                for t in template_titles
+                if t in meta_category_templates
+            }
 
         def store_entity_(
             entity_: model.Entity,
@@ -2043,6 +2745,8 @@ class OSW(BaseModel):
             if overwrite_class_param is None:
                 raise TypeError("'overwrite_class_param' must not be None!")
             entity_title = namespace_ + ":" + title_
+            if namespace_ == "Property" and param.offline is not True:
+                self._check_property_title_unchanged(entity_, entity_title)
             page = self._apply_overwrite_policy(
                 OSW._ApplyOverwriteParam(
                     page=WtPage(
@@ -2067,8 +2771,17 @@ class OSW(BaseModel):
                 and overwrite_class_param.overwrite
                 == AddOverwriteClassOptions.keep_existing
             )
+            # _apply_overwrite_policy() replaces jsondata, header and footer for
+            # this policy but returns the page with its remote jsonschema slot,
+            # so the regeneration below has to start from an empty schema to
+            # keep the promise that nothing of the remote page survives.
+            replaced_remote = (
+                overwrite_class_param.overwrite
+                == AddOverwriteClassOptions.replace_remote
+            )
             if not kept_existing and len(meta_category_templates.keys()) > 0:
                 generated_schemas = {}
+                generation_failed = False
                 try:
                     jsondata = page.get_slot_content("jsondata")
                     if param.remove_empty:
@@ -2086,34 +2799,83 @@ class OSW(BaseModel):
                         )
                         generated_schemas[key] = json.loads(schema_str)
                 except Exception as e:
+                    # the loop stops at the first template that fails, so what
+                    # it collected so far is an incomplete generation
+                    generation_failed = True
                     _logger.error(
                         f"Schema generation from template failed for {entity_}: {e}"
                     )
 
                 mode = AggregateGeneratedSchemasParamMode.ROOT_LEVEL
-                # Put generated schema in definitions section,
-                #  currently only enabled for Characteristics. The class is
-                #  either the locally generated one or the one shipped by the
-                #  opensemantic packages, depending on where the model is from.
-                characteristic_types = tuple(
-                    t
-                    for t in (
-                        getattr(model, "CharacteristicType", None),
-                        _OpensemanticCharacteristicType,
-                    )
-                    if t is not None
-                )
-                if characteristic_types and isinstance(entity_, characteristic_types):
+                # Put the generated schema in the definitions section when the
+                # templates include CharacteristicType, like the form editor does.
+                if definitions_section:
                     mode = AggregateGeneratedSchemasParamMode.DEFINITIONS_SECTION
+                definitions = (
+                    mode == AggregateGeneratedSchemasParamMode.DEFINITIONS_SECTION
+                )
 
-                new_schema = aggregate_generated_schemas(
-                    AggregateGeneratedSchemasParam(
-                        schema=page.get_slot_content("jsonschema"),
-                        generated_schemas=generated_schemas,
-                        mode=mode,
+                # Leave the stored slot alone unless every template rendered.
+                # The form editor aborts the save in the same case: writing only
+                # the part that did render would replace the stored section with
+                # a fragment and drop what the failing templates contribute.
+                if generated_schemas and not generation_failed:
+                    stored_schema = page.get_slot_content("jsonschema")
+                    if not isinstance(stored_schema, dict):
+                        if stored_schema:
+                            _logger.warning(
+                                f"The jsonschema slot of '{entity_title}' does "
+                                "not hold an object and is replaced."
+                            )
+                        stored_schema = {}
+                    if replaced_remote:
+                        stored_schema = {}
+                    had_generated_section = (
+                        isinstance(stored_schema.get(SCHEMA_DEF_KEY), dict)
+                        and SCHEMA_GEN_DEF_KEY in stored_schema[SCHEMA_DEF_KEY]
                     )
-                ).aggregated_schema
-                page.set_slot_content("jsonschema", new_schema)
+                    # Regenerate the generated section from scratch.
+                    # in both modes, like the form editor: a page that switched
+                    # mode keeps a pointer to a section that no longer exists
+                    remove_generated_schema_section(
+                        stored_schema, SCHEMA_DEF_KEY, SCHEMA_GEN_DEF_KEY
+                    )
+                    if definitions:
+                        # @context belongs at the root, so it cannot be dropped
+                        # together with the generated section and is rebuilt on
+                        # its own, also when no template emits one, so stale
+                        # mappings go. ROOT_LEVEL is left out on purpose: its
+                        # templates emit parent references only.
+                        generated_contexts = [
+                            generated_schema.pop("@context")
+                            for generated_schema in generated_schemas.values()
+                            if "@context" in generated_schema
+                        ]
+                        apply_generated_jsonld_context(
+                            stored_schema, generated_contexts, had_generated_section
+                        )
+                    new_schema = aggregate_generated_schemas(
+                        AggregateGeneratedSchemasParam(
+                            target_schema=stored_schema,
+                            generated_schemas=generated_schemas,
+                            mode=mode,
+                            def_key=SCHEMA_DEF_KEY,
+                            gen_def_key=SCHEMA_GEN_DEF_KEY,
+                        )
+                    ).aggregated_schema
+                    generated_section = (new_schema.get(SCHEMA_DEF_KEY) or {}).get(
+                        SCHEMA_GEN_DEF_KEY
+                    )
+                    if definitions and isinstance(generated_section, dict):
+                        strip_root_identity_members(new_schema, generated_section)
+                        if not had_generated_section:
+                            # the save that moves the schema into the definitions
+                            # section layout: the root still holds a copy of the
+                            # template output, which would override it from now on
+                            strip_root_members_equal_to_generated(
+                                new_schema, generated_section
+                            )
+                    page.set_slot_content("jsonschema", new_schema)
             if param.offline is False and not kept_existing:
                 page.edit(
                     param.edit_comment, bot_edit=param.bot_edit
@@ -2128,6 +2890,8 @@ class OSW(BaseModel):
                         f"'{page.get_url()}'."
                     )
             created_pages[page.title] = page
+            if kept_existing:
+                skipped_pages[page.title] = page
 
         sorted_entities = OSW.sort_list_of_entities_by_class(param.entities)
         _logger.info(
@@ -2150,7 +2914,7 @@ class OSW(BaseModel):
         upload_index = 0
         for class_type, entities in sorted_entities.by_type.items():
             # Try to get a class specific overwrite setting
-            class_param = param._overwrite_per_class["by type"].get(class_type, None)
+            class_param = param._overwrite_per_class.get(class_type, None)
             if class_param is None:
                 entity_model = entities[0].__class__
                 class_param = OSW.OverwriteClassParam(
@@ -2253,7 +3017,10 @@ class OSW(BaseModel):
                 del created_pages[title]
 
         store_result = OSW.StoreEntityResult(
-            change_id=param.change_id, pages=created_pages, failed=failed
+            change_id=param.change_id,
+            pages=created_pages,
+            skipped=skipped_pages,
+            failed=failed,
         )
         if failed:
             # Surface partial/total failure so callers cannot mistake a dropped
@@ -2297,18 +3064,14 @@ class OSW(BaseModel):
             comment_:
                 Command for the change log, by default None
             """
-            title_ = None
             namespace_ = None
             if hasattr(entity_, "meta"):
                 if entity_.meta and entity_.meta.wiki_page:
-                    if entity_.meta.wiki_page.title:
-                        title_ = entity_.meta.wiki_page.title
                     if entity_.meta.wiki_page.namespace:
                         namespace_ = entity_.meta.wiki_page.namespace
             if namespace_ is None:
                 namespace_ = get_namespace(entity_)
-            if title_ is None:
-                title_ = OSW.get_osw_id(entity_.uuid)
+            title_ = get_title(entity_)
             if namespace_ is None or title_ is None:
                 _logger.error("Unsupported entity type")
                 return

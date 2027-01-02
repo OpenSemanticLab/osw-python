@@ -14,7 +14,6 @@ import importlib.util
 import logging
 import os
 import re
-from enum import Enum
 from io import TextIOWrapper
 from pathlib import Path
 from typing import overload
@@ -44,6 +43,7 @@ from osw.controller.file.wiki import WikiFileController  # depends on WikiFile
 from osw.core import OSW, OVERWRITE_CLASS_OPTIONS, OverwriteOptions
 from osw.defaults import params as default_params
 from osw.defaults import paths as default_paths
+from osw.service.filenames import FilenameMode, build_target_fn
 from osw.utils.wiki import namespace_from_full_title, title_from_full_title
 from osw.wtsite import WtSite
 
@@ -54,7 +54,11 @@ class OswExpress(OSW):
     """This class provides convenience functions for osw-python."""
 
     domain: str
-    """The domain of the OSL instance to connect to."""
+    """The domain of the OSL instance to connect to, as a bare host with an
+    optional port, e.g. 'wiki.example.org' or 'localhost:8081'."""
+    scheme: str = "https"
+    """The URL scheme used to connect, 'https' unless the domain was given with
+    an 'http://' prefix, e.g. for a local test wiki."""
     cred_filepath: Optional[Union[str, Path]]
     """The filepath to the credentials file. Will be overwritten by the cred_filepath
     of cred_mngr, if it posses a non-None value. If cred_filepath is None,
@@ -67,8 +71,16 @@ class OswExpress(OSW):
 
     @validator("domain")
     def validate_domain(cls, v):
-        pattern = r"^(?!-)[A-Za-z0-9.-]{1,63}(?<!-)\.[A-Za-z]{2,}$"
+        # Dot-separated labels (a single label such as 'localhost' is allowed),
+        # each without a leading or trailing hyphen, and an optional port.
+        label = r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
+        pattern = rf"^{label}(?:\.{label})*(?::\d{{1,5}})?$"
         assert re.match(pattern, v), "The domain is not valid."  # noqa: S101 pydantic validator idiom
+        return v
+
+    @validator("scheme")
+    def validate_scheme(cls, v):
+        assert v in ("http", "https"), "The scheme must be 'http' or 'https'."  # noqa: S101 pydantic validator idiom
         return v
 
     @overload
@@ -111,6 +123,13 @@ class OswExpress(OSW):
                     "\nIf no domain was set as environmental variable, 'domain' is a "
                     "required argument."
                 )
+        # An 'http://' or 'https://' prefix selects the scheme; the domain itself
+        # is stored bare, because other code builds URLs and IRIs from it.
+        scheme = "https"
+        match = re.match(r"^(https?)://", domain, flags=re.IGNORECASE)
+        if match:
+            scheme = match.group(1).lower()
+            domain = domain[match.end() :].rstrip("/")
         if cred_mngr is not None and cred_mngr.cred_filepath is not None:
             # If a credential manager is explicitly defined, that should have priority
             cred_filepath = cred_mngr.cred_filepath[0]
@@ -144,7 +163,7 @@ class OswExpress(OSW):
                 cred_mngr = CredentialManager(cred_filepath=cred_filepath)
         # Test if domain is reachable
         try:
-            url = f"https://{domain}/wiki/Main_Page"
+            url = f"{scheme}://{domain}/wiki/Main_Page"
             response = requests.get(url)  # noqa: S113 reachability probe, TODO add timeout
             if response.status_code == 200:
                 # Domain is reachable
@@ -155,8 +174,10 @@ class OswExpress(OSW):
                 )
         except Exception as e:
             raise ConnectionError(f"Could not connect to '{domain}'. Error: {e}")
-        site = WtSite(WtSite.WtSiteConfig(iri=domain, cred_mngr=cred_mngr))
-        super().__init__(**{"site": site, "domain": domain})
+        # WtSite defaults to https; only an http iri needs the scheme spelled out.
+        iri = domain if scheme == "https" else f"{scheme}://{domain}"
+        site = WtSite(WtSite.WtSiteConfig(iri=iri, cred_mngr=cred_mngr))
+        super().__init__(**{"site": site, "domain": domain, "scheme": scheme})
         self.cred_mngr = cred_mngr
         self.cred_filepath = cred_filepath
         _logger.info(f"Connected to '{domain}'.")
@@ -412,61 +433,6 @@ class FileResult(OswBaseModel):
         return data
 
 
-class FilenameMode(Enum):
-    """Options for the file name a download is saved under"""
-
-    osw_id = "osw_id"
-    """The OSW-ID and the suffixes, as the file is named on the wiki, e.g.,
-    'OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt'"""
-    name = "name"
-    """The original file name and the suffixes, e.g., 'My_textfile.txt'"""
-    name_and_osw_id = "name_and_osw_id"
-    """Both, separated by an underscore, e.g.,
-    'My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt'"""
-
-
-def build_target_fn(
-    mode: Union[FilenameMode, str], osw_id_fn: str, name: Optional[str]
-) -> str:
-    """Builds the file name a download is saved under
-
-    Parameters
-    ----------
-    mode
-        which of the forms listed in FilenameMode to build
-    osw_id_fn
-        the name of the file on the wiki, the OSW-ID and the suffixes, e.g.,
-        'OSW02a0e8a917594129b3b8f2f48e2c3f7f.drawio.png'
-    name
-        the original file name, stored in the JSON data of the file page. The
-        OSW-ID form is used if it is empty, since the other forms have nothing to
-        build on then.
-
-    Returns
-    -------
-        the file name, without a directory
-    """
-    mode = FilenameMode(mode)
-    if mode == FilenameMode.osw_id:
-        return osw_id_fn
-    if not name:
-        _logger.warning(
-            f"No name is stored for '{osw_id_fn}', falling back to the OSW-ID as "
-            f"the file name."
-        )
-        return osw_id_fn
-    # the OSW-ID itself carries no dot, so every dot in osw_id_fn opens a suffix
-    suffixes = "".join(Path(osw_id_fn).suffixes)
-    osw_id = osw_id_fn[: len(osw_id_fn) - len(suffixes)]
-    stem = Path(name).name
-    if suffixes and stem.endswith(suffixes):
-        # the name is stored without the suffixes, but does not have to be
-        stem = stem[: -len(suffixes)]
-    if mode == FilenameMode.name:
-        return f"{stem}{suffixes}"
-    return f"{stem}_{osw_id}{suffixes}"
-
-
 def _load_wiki_file(data: Dict[str, Any], url_or_title: str) -> WikiFileController:
     """Loads the file page and returns it as a file controller, creating the
     OswExpress instance in data if there is none yet"""
@@ -483,6 +449,10 @@ def _load_wiki_file(data: Dict[str, Any], url_or_title: str) -> WikiFileControll
 class DownloadFileResult(FileResult, LocalFileController):
     """A specific result object to describe the result of downloading a file from an
     OSL instance."""
+
+    # A result object, not a controller: keep it out of the oold controller
+    # registry, or get_file_controller returns it for every LocalFile.
+    __oold_register__ = False
 
     url_or_title: str
     """The URL or full page title of the WikiFile page to download the file from."""
@@ -675,6 +645,10 @@ def osw_download_file(
 class UploadFileResult(FileResult, WikiFileController):
     """A specific result object to describe the result of uploading a file to an
     OSL instance."""
+
+    # A result object, not a controller: keep it out of the oold controller
+    # registry, or get_file_controller returns it for every WikiFile.
+    __oold_register__ = False
 
     source: Union[LocalFileController, WikiFileController, str, Path, IO]
     """The source of the file to be uploaded."""
@@ -1069,7 +1043,7 @@ OswExpress.update_forward_refs()
 #      as well = crawl)
 #    * Get query results into a pandas.DataFrame
 #    * upload any file to wiki whilst specifying the page to attach it to + select a
-#      property to link it to [basic example at file_upload_download.py]
+#      property to link it to [basic example at file_controller_upload_download.py]
 #      inputs:
 #           source:Union[LocalFileController, WikiFileController, str, Path],
 #           target_fpt_or_uri: Optional[str]

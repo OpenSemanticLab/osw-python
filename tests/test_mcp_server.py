@@ -75,7 +75,12 @@ def test_every_mcp_surface_op_is_registered_and_no_others(monkeypatch):
 
     names = _tool_names(server.create_server())
 
-    expected = {op.name for op in iter_operations(surface="mcp", include_writes=True)}
+    expected = {
+        op.name
+        for op in iter_operations(
+            surface="mcp", include_writes=True, settings=config.get_settings()
+        )
+    }
     assert expected  # the comparison below must not pass vacuously
     assert names == expected
 
@@ -109,6 +114,20 @@ def test_read_only_server_omits_writes_full_server_includes_them(monkeypatch):
     assert "delete_entity" not in names_read_only
     assert "create_or_update_entity" in names_full
     assert "delete_entity" in names_full
+
+
+def test_read_only_page_tools(monkeypatch):
+    _configure(monkeypatch, read_only=True)
+    names_read_only = _tool_names(server.create_server())
+
+    _configure(monkeypatch, read_only=False)
+    names_full = _tool_names(server.create_server())
+
+    assert "import_page" not in names_read_only
+    for reader in ("export_page", "download_file_content", "get_ledger"):
+        assert reader in names_read_only
+        assert reader in names_full
+    assert "import_page" in names_full
 
 
 def test_annotations_and_meta_reach_the_sdk_for_a_representative_op(monkeypatch):
@@ -452,3 +471,48 @@ def test_a_log_record_during_a_tool_call_never_reaches_stdout(
     # passing the stdout assertion without having observed anything.
     assert "status connection check failed" in captured.err
     assert captured.out == ""
+
+
+def _tools(monkeypatch, *, read_only: bool = False, files_dir=None) -> dict:
+    _configure(monkeypatch, read_only=read_only)
+    if files_dir is not None:
+        monkeypatch.setenv("OSW_FILES_DIR", str(files_dir))
+        config.reset()
+    tools = asyncio.run(server.create_server().list_tools())
+    return {t.name: t for t in tools}
+
+
+def test_page_export_tools_take_a_json_array_of_titles(monkeypatch, tmp_path):
+    tools = _tools(monkeypatch, files_dir=tmp_path)
+
+    for name in ("export_page", "save_page_package"):
+        schema = tools[name].input_schema
+        properties = schema["properties"]
+        assert properties["titles"]["type"] == "array", name
+        assert properties["titles"]["items"] == {"type": "string"}, name
+        assert "titles" in schema["required"] and "title" not in properties, name
+        for flag in (
+            "include_files",
+            "include_categories",
+            "include_properties",
+            "include_templates",
+        ):
+            assert properties[flag]["type"] == "boolean", (name, flag)
+            assert properties[flag]["default"] is False, (name, flag)
+        assert properties["category_depth"]["default"] == 10, name
+
+
+def test_load_page_package_tool_schema_and_availability(monkeypatch, tmp_path):
+    without = _tools(monkeypatch)
+    full = _tools(monkeypatch, files_dir=tmp_path)
+    read_only = _tools(monkeypatch, read_only=True, files_dir=tmp_path)
+
+    assert "load_page_package" not in without
+    assert "save_page_package" not in without
+    assert "load_page_package" in full
+    assert "load_page_package" not in read_only
+    assert "save_page_package" in read_only  # a reader survives, so not vacuous
+    properties = full["load_page_package"].input_schema["properties"]
+    assert properties["dir_name"]["type"] == "string"
+    assert properties["dry_run"]["default"] is True
+    assert properties["overwrite"]["default"] is False

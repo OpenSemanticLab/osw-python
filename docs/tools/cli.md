@@ -26,7 +26,41 @@ osw search ask '[[Category:Item]]' --limit 5
 osw entity get 'Item:OSW1234...' --json | jq .
 osw file cat 'File:Example.csv'                            # inline text
 osw file download 'File:Example.csv' --target-dir ./tmp    # to disk
+osw file download 'File:Example.csv' --filename-mode name   # keep the stored name
+osw file upload ./My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt
 ```
+
+`osw file download` saves the file under a name that depends on
+`--filename-mode`: `name_and_osw_id` (the default, for example
+`My_textfile_OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`), `name`
+(`My_textfile.txt`) or `osw_id` (`OSW02a0e8a917594129b3b8f2f48e2c3f7f.txt`). The
+name is the one stored on the file page. A page without a stored name is saved
+under the `osw_id` form.
+
+`osw file upload` reads the local file name to find the target page. A name of
+the form `<name>_<OSW-ID><suffixes>` goes to the page of that OSW-ID and stores
+the PascalCase of `<name><suffixes>` as the name of a new page, for example
+`MyTextfileTxt`. The default label is `<name><suffixes>`, for example
+`My_textfile.txt`. A name of the form `<OSW-ID><suffixes>` goes to the
+page of that OSW-ID. A missing page is created with the PascalCase file name as its name.
+An existing page keeps its stored name and label, so a file downloaded with
+`--filename-mode osw_id` uploads back with `--overwrite` alone. Any other name,
+for example `photo.png`, creates a new page with a new OSW-ID. `--target-title`
+and `--name` override what the file name gives.
+
+`--name` is the machine-readable name and is stored exactly as given. It never
+sets the suffix: a new page takes the suffix from the local file name, an
+existing page from its title. Without `--name` a new page stores the PascalCase
+file name with its suffix, for example `ReUse Mainpage.png` is stored as
+`ReuseMainpagePng` and `photo.png` as `PhotoPng`. An existing page keeps its stored name, with one exception: with
+`--overwrite-meta` and a real file name (the local file name, or the `<name>`
+part of `<name>_<OSW-ID><suffixes>`) and no `--name`, the name is replaced by
+the PascalCase of that file name with its suffix. A file named `<OSW-ID><suffixes>`
+carries no name, so the stored name stays, also with `--overwrite-meta`.
+
+One uuid belongs to one page. A new page whose OSW-ID is already held by
+another page, for example `x_<OSW-ID>.csv` while `File:<OSW-ID>.txt`
+exists, is refused before anything is uploaded.
 
 Commands are grouped by subject:
 
@@ -69,8 +103,14 @@ form.
   progress output on stderr, so it pipes cleanly into `jq`.
 - `--read-only` refuses write operations.
 - `--verbose` / `-v` shows full tracebacks instead of a one-line message, and
-  adds the env-file line to the source report described under
-  [Where settings come from](configuration.md#where-settings-come-from).
+  prints the source report described under
+  [Where settings come from](configuration.md#where-settings-come-from) also
+  for a command that succeeds. Without it, only a failing command prints the
+  report.
+- `--log-level LEVEL` sets the log level of osw for this one command:
+  `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` or `OFF`, in any case. It
+  overrides `OSW_LOG_LEVEL`. Without it, the CLI starts at `WARNING`, see
+  [Where messages go](configuration.md#where-messages-go).
 - `--version` / `-V` prints one line with the osw version, the location of
   the osw package and the Python version, then exits, needing no instance or
   credentials.
@@ -80,6 +120,60 @@ form.
 help.
 
 Failures exit non-zero with a short message on stderr and no traceback.
+
+### Uploading over an existing file page
+
+`osw file upload` and `osw file write` take `--overwrite/--no-overwrite` and
+`--overwrite-meta/--no-overwrite-meta`. Both default to false when you do not
+give them. The page keeps its uuid in every case. Every check runs before any
+byte is sent, and a refusal leaves the file and the entity unchanged.
+
+- The page does not exist: the file is stored and a new entity is written,
+  whatever the two options are. The uuid is read from the title when the title
+  is an OSW-ID, otherwise it is generated.
+- The page exists and `--overwrite` is not given (or `--no-overwrite`): the
+  upload is refused. Use `--overwrite` to replace the file. Before this change,
+  `--no-overwrite` still replaced the file bytes, so it no longer does that.
+- The page exists, `--overwrite` is not given (or `--no-overwrite`) and
+  `--overwrite-meta` is given: the upload is refused as a contradiction. The error names both options.
+- The page exists, `--overwrite` is given, and `--overwrite-meta` is not given
+  or false: the file is stored and the stored name and label are kept, as long
+  as the name matches and no given label differs from the stored one.
+- The page exists, `--overwrite` is given, `--overwrite-meta` is not given or
+  false, and the name differs or a given label differs: the upload is refused.
+  The error names the stored and the new values and suggests `--overwrite-meta`.
+- The page exists and both `--overwrite` and `--overwrite-meta` are given: the
+  file is stored and the name and label are replaced. The uuid stays the stored
+  one.
+
+On an existing page, a file suffix that differs from the suffix of the page
+title, for example a `.png` file for the page `File:OSWabc.bmp`, is refused
+whatever `--overwrite-meta` says. The comparison ignores case, so `.BMP` matches
+`.bmp`. A new page is not checked.
+
+The label of a new upload defaults to the file name with its suffix, for
+example `ReUse Mainpage.png`. For `<name>_<OSW-ID><suffixes>` it is
+`<name><suffixes>`. A given label whose last dot segment has 1 to 10 letters or
+digits and at least one letter has a
+suffix, and that suffix must match the file suffix for a new page or the page
+title suffix for an existing page, ignoring case. `Foto`, `Version 2.1`, `Dr. Smith`,
+`Fig. 3 overview` and `e.g. sample` have
+no suffix and are accepted; `Foto.jpg` for a `.png` file is refused.
+
+`--label VALUE` sets the label instead. It works on `osw file upload` and
+`osw file write` and can be repeated, once per language. `VALUE` is `LANG=TEXT`
+or plain `TEXT`. When `VALUE` starts with a language code of 2 or 3 lowercase
+letters followed by `=`, that code is the language. Otherwise the whole value is
+the text and the language is `en`. For example `--label Foto` gives an English
+label, and `--label de=Foto --label en=Photo` gives two labels. The wiki label
+model supports `en` and `de`; another language, an empty text or the same
+language twice is refused with a `ValidationError`. A label given this way
+counts as the new label in the rules above: without `--overwrite-meta`, a label
+that differs from the stored one is refused before anything is uploaded.
+
+Without `--overwrite-meta` and with no label given, the stored label is kept and
+never causes a refusal. When the page has no label, or only the placeholder
+"Unnamed file", the file name is used as the label.
 
 ## Tasks and projects
 

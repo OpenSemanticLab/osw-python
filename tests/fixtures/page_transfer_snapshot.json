@@ -1,0 +1,183 @@
+{
+  "export": {
+    "dependencies": [],
+    "dependencies_complete": true,
+    "files": [
+      {
+        "sha256": "a9c8a46924afca4e56d7d0dc843f8d78c0e821bbdaa0e303b2607fa55aa7d799",
+        "size": 1032,
+        "title": "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"
+      }
+    ],
+    "hint": null,
+    "pages": [
+      "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    ],
+    "sha256": "e56d1b8490c7fd2c40c6e7f06dcc06eb94f87728a85bfddbf9a7fa4308e19496",
+    "size": 2539,
+    "titles": [
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    ]
+  },
+  "import": {
+    "dependencies": [],
+    "dependencies_complete": true,
+    "dry_run": false,
+    "guidance": null,
+    "pages": [
+      {
+        "action": "create",
+        "differs": [
+          "main",
+          "jsondata",
+          "file"
+        ],
+        "error": null,
+        "file_sha256": "a9c8a46924afca4e56d7d0dc843f8d78c0e821bbdaa0e303b2607fa55aa7d799",
+        "role": "file",
+        "title": "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"
+      },
+      {
+        "action": "create",
+        "differs": [
+          "main",
+          "jsondata",
+          "footer"
+        ],
+        "error": null,
+        "file_sha256": null,
+        "role": "page",
+        "title": "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+      }
+    ],
+    "warnings": []
+  },
+  "package": {
+    "dependencies": [],
+    "dependencies_complete": true,
+    "format": "osw-page-package",
+    "pages": [
+      {
+        "file_content_base64": "iVBORw0KGgoAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/",
+        "file_mime": "image/png",
+        "file_sha256": "a9c8a46924afca4e56d7d0dc843f8d78c0e821bbdaa0e303b2607fa55aa7d799",
+        "name": "OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+        "namespace": "NS_FILE",
+        "slots": {
+          "jsondata": {
+            "content": {
+              "name": "b.png"
+            },
+            "content_model": "json"
+          },
+          "main": {
+            "content": "file text",
+            "content_model": "wikitext"
+          }
+        }
+      },
+      {
+        "name": "OSWcccccccccccccccccccccccccccccccc/Süb päge",
+        "namespace": "NS_ITEM",
+        "slots": {
+          "footer": {
+            "content": "foot ä",
+            "content_model": "wikitext"
+          },
+          "jsondata": {
+            "content": {
+              "image": "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+              "n": null,
+              "name": "Süb ä",
+              "uuid": "cccccccccccccccccccccccccccccccc"
+            },
+            "content_model": "json"
+          },
+          "main": {
+            "content": "",
+            "content_model": "wikitext"
+          }
+        }
+      }
+    ],
+    "source": {
+      "domain": "a.example.invalid",
+      "exported_at": "2026-01-02T03:04:05Z",
+      "revision_ids": {
+        "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png": 4,
+        "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge": 9
+      },
+      "url": "https://a.example.invalid/wiki/Item:OSWcccccccccccccccccccccccccccccccc/S%C3%BCb_p%C3%A4ge"
+    },
+    "titles": [
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    ],
+    "version": 1
+  },
+  "save_package": {
+    "files": [
+      "packages.json",
+      "transfer.json",
+      "File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png.slot_main.wikitext",
+      "File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png.slot_jsondata.json",
+      "File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+      "Item/OSWcccccccccccccccccccccccccccccccc/Süb päge.slot_main.wikitext",
+      "Item/OSWcccccccccccccccccccccccccccccccc/Süb päge.slot_jsondata.json",
+      "Item/OSWcccccccccccccccccccccccccccccccc/Süb päge.slot_footer.wikitext"
+    ],
+    "packages_json": "{\n    \"language\": \"en\",\n    \"licenseName\": \"CC BY-NC 4.0\",\n    \"packages\": {\n        \"page-copy.Item_OSWcccccccccccccccccccccccccccccccc_S_b_p_ge\": {\n            \"globalID\": \"page-copy.Item_OSWcccccccccccccccccccccccccccccccc_S_b_p_ge\",\n            \"description\": \"Pages copied from https://a.example.invalid/wiki/Item:OSWcccccccccccccccccccccccccccccccc/S%C3%BCb_p%C3%A4ge on 2026-01-02T03:04:05Z.\",\n            \"version\": \"0.0.0\",\n            \"baseURL\": \"\",\n            \"pages\": [\n                {\n                    \"name\": \"OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png\",\n                    \"label\": \"b.png\",\n                    \"namespace\": \"NS_FILE\",\n                    \"urlPath\": \"File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png.slot_main.wikitext\",\n                    \"fileURLPath\": \"File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png\",\n                    \"slots\": {\n                        \"jsondata\": {\n                            \"urlPath\": \"File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png.slot_jsondata.json\"\n                        }\n                    }\n                },\n                {\n                    \"name\": \"OSWcccccccccccccccccccccccccccccccc/Süb päge\",\n                    \"label\": \"Süb ä\",\n                    \"namespace\": \"NS_ITEM\",\n                    \"urlPath\": \"Item/OSWcccccccccccccccccccccccccccccccc/S%C3%BCb%20p%C3%A4ge.slot_main.wikitext\",\n                    \"slots\": {\n                        \"jsondata\": {\n                            \"urlPath\": \"Item/OSWcccccccccccccccccccccccccccccccc/S%C3%BCb%20p%C3%A4ge.slot_jsondata.json\"\n                        },\n                        \"footer\": {\n                            \"urlPath\": \"Item/OSWcccccccccccccccccccccccccccccccc/S%C3%BCb%20p%C3%A4ge.slot_footer.wikitext\"\n                        }\n                    }\n                }\n            ]\n        }\n    }\n}"
+  },
+  "target_store": {
+    "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png": {
+      "jsondata": {
+        "name": "b.png"
+      },
+      "main": "file text"
+    },
+    "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge": {
+      "footer": "foot ä",
+      "jsondata": {
+        "image": "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+        "n": null,
+        "name": "Süb ä",
+        "uuid": "cccccccccccccccccccccccccccccccc"
+      },
+      "main": ""
+    }
+  },
+  "target_writes": [
+    [
+      "upload",
+      "OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+      "[osw import_page] copied from https://a.example.invalid/wiki/File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png revision 4",
+      "a9c8a46924afca4e56d7d0dc843f8d78c0e821bbdaa0e303b2607fa55aa7d799"
+    ],
+    [
+      "edit",
+      "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+      "[osw import_page] copied from https://a.example.invalid/wiki/File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png revision 4",
+      [
+        "jsondata",
+        "main"
+      ]
+    ],
+    [
+      "ledger",
+      "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"
+    ],
+    [
+      "edit",
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge",
+      "[osw import_page] copied from https://a.example.invalid/wiki/Item:OSWcccccccccccccccccccccccccccccccc/S%C3%BCb_p%C3%A4ge revision 9",
+      [
+        "footer",
+        "jsondata"
+      ]
+    ],
+    [
+      "ledger",
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    ]
+  ]
+}

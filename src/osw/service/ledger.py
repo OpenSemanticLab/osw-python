@@ -152,6 +152,18 @@ class Ledger:
             entry["deleted_at"] = _now()
             self._save(data)
 
+    def entries(self) -> dict:
+        """The ledger content for the instance: its domain and every entry.
+
+        Does not include the ledger file's path.
+        """
+        data = self._load()
+        return {
+            "version": data.get("version", LEDGER_VERSION),
+            "domain": self.domain,
+            "entries": data["entries"],
+        }
+
     def entry_count(self) -> int:
         """Number of currently-tracked (non-deleted) entries."""
         return sum(

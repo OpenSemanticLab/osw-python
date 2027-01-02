@@ -1,13 +1,18 @@
 """CLI-only operations that name a filesystem path.
 
-This is the only module in the codebase allowed to do so: every operation
-here declares ``surfaces=frozenset({"cli"})``, so none of it is ever visible
-to ``iter_operations(surface="mcp")`` and the registry's path-name validator
-never even runs against it (that validator only inspects the ``mcp``
-surface). A path argument is meaningful here because the CLI runs under the
-invoking user's own shell permissions; it would be meaningless -- or a
-filesystem escape hatch -- on an MCP client that may not share a host with
-the server.
+Every operation here declares ``surfaces=frozenset({"cli"})``, so none of it
+is ever visible to ``iter_operations(surface="mcp")`` and the registry's
+path-name validator never even runs against it (that validator only inspects
+the ``mcp`` surface). A path argument is meaningful here because the CLI runs
+under the invoking user's own shell permissions; it would be meaningless, or a
+filesystem escape hatch, on an MCP client that may not share a host with the
+server.
+
+The rule for the whole codebase: no operation parameter on the mcp surface may
+name a path, and mcp-surface operations may touch disk only inside the
+operator-configured ``files_dir``, addressed by a bare file name (see
+:mod:`osw.service.ops.files_dir`). The disk helpers both sides use live in
+:mod:`osw.service.filetransfer`.
 
 Imported by ``osw.cli.main`` (and nowhere else) before the command-tree loop,
 so these commands are registered without ``osw.mcp`` ever importing this
@@ -19,13 +24,36 @@ from __future__ import annotations
 import logging
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
+
+import typer
 
 from osw.controller.file.wiki import WikiFileController
-from osw.core import OverwriteOptions
 from osw.service import config, errors
 from osw.service.context import Context
-from osw.service.ledger import LedgerRecord
+from osw.service.filenames import (
+    FilenameMode,
+    build_target_fn,
+    coerce_filename_mode,
+    plan_upload,
+)
+from osw.service.filetransfer import (
+    download_to_file,
+    page_exists,
+    stored_name,
+    upload_from_file,
+)
+from osw.service.labels import LabelsParam, build_labels
+from osw.service.ledger import Ledger, LedgerRecord
+from osw.service.ops.files_dir import _access_error
+from osw.service.ops.pages import (
+    DEFAULT_CATEGORY_DEPTH,
+    _title_of,
+    apply_envelope,
+    build_envelope,
+    read_package_dir,
+    write_package_dir,
+)
 from osw.service.registry import operation
 from osw.utils.wiki import title_from_full_title
 from osw.wtsite import WtSite
@@ -33,28 +61,21 @@ from osw.wtsite import WtSite
 _logger = logging.getLogger(__name__)
 
 
-class _RenamedFile:
-    """Proxy over a file object that allows overriding its ``.name``.
+def _file_controller(
+    ctx: Context, title: Optional[str] = None, page=None
+) -> WikiFileController:
+    """Build a ``WikiFileController``, optionally bound to a full title.
 
-    ``WikiFileController.put()`` derives the upload's suffix/label from
-    ``file.name``, but a real ``open()``-returned file object's ``.name`` (its
-    open-time path) is not a writable attribute. This proxy delegates
-    everything else to the wrapped file object.
+    ``page`` is the ``WtPage`` already read for ``title``. Its jsondata gives
+    the controller the file's name and meta without another request.
     """
-
-    def __init__(self, fh, name: str) -> None:
-        self._fh = fh
-        self.name = name
-
-    def __getattr__(self, item):
-        return getattr(self._fh, item)
-
-
-def _file_controller(ctx: Context, title: Optional[str] = None) -> WikiFileController:
-    """Build a ``WikiFileController``, optionally bound to a full title."""
     if title:
+        jsondata = page.get_slot_content("jsondata") if page is not None else None
+        if not isinstance(jsondata, dict):
+            jsondata = {}
         return WikiFileController(
-            osw=ctx.osw, title=title_from_full_title(title), namespace="File"
+            osw=ctx.osw,
+            **{**jsondata, "title": title_from_full_title(title), "namespace": "File"},
         )
     return WikiFileController(osw=ctx.osw)
 
@@ -71,30 +92,34 @@ def download_file(
     title: str,
     target_dir: Optional[str] = None,
     overwrite: bool = False,
+    filename_mode: str = FilenameMode.name_and_osw_id.value,
 ) -> dict:
     """Download a wiki file to the local filesystem.
 
-    ``title`` is a full ``File:`` page title. Streams the file in chunks so a
+    ``title`` is a full ``File:`` page title. ``filename_mode`` decides the
+    local file name: ``name_and_osw_id`` (the default), ``name`` or ``osw_id``.
+    Without a stored name the OSW-ID form is used. Streams the file in chunks so a
     large file never lands in memory at once.
     """
+    mode = coerce_filename_mode(filename_mode)
     page = ctx.osw.site.get_page(WtSite.GetPageParam(titles=[title])).pages[0]
     if not page.exists:
         raise errors.NotFound(f"File '{title}' does not exist.")
 
-    wf = _file_controller(ctx, title)
+    wf = _file_controller(ctx, title, page)
     dest_dir = Path(target_dir) if target_dir else Path.cwd()
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = dest_dir / wf.title
+    local_name = build_target_fn(
+        mode,
+        wf.title,
+        None if mode == FilenameMode.osw_id else stored_name(ctx.osw, title),
+    )
+    dest_path = dest_dir / local_name
     if dest_path.exists() and not overwrite:
         raise FileExistsError(
             f"'{dest_path}' already exists. Pass --overwrite to replace it."
         )
-    stream = wf.get()
-    try:
-        with open(dest_path, "wb") as fh:
-            shutil.copyfileobj(stream, fh)
-    finally:
-        stream.close()
+    download_to_file(wf, dest_path)
     return {"title": title, "path": str(dest_path)}
 
 
@@ -112,28 +137,229 @@ def upload_file(
     source_path: str,
     target_title: Optional[str] = None,
     name: Optional[str] = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
+    overwrite_meta: Optional[bool] = None,
+    labels: LabelsParam = None,
 ) -> dict:
     """Upload a local file to the wiki as a WikiFile page.
 
     ``source_path`` is a path on the local disk. ``target_title`` is an
-    optional full ``File:`` page title (otherwise auto-generated). Records
-    the created page in the provenance ledger.
+    optional full ``File:`` page title. Without it the file name decides the
+    page: ``<name>_<OSW-ID><suffixes>`` goes to the page of that OSW-ID and
+    uses ``<name><suffixes>`` for the default name and label; ``<OSW-ID><suffixes>`` goes to the page of that OSW-ID
+    (created when it does not exist, named after the file; an existing
+    page keeps its stored name); any other name
+    creates a page with a new OSW-ID. ``name`` is the machine-readable name,
+    stored exactly as given. It never sets the suffix, which comes from the
+    file name for a new page and from the page title for an existing one.
+    Without it a new page gets the PascalCase file name with its suffix, for
+    example ``ReUse Mainpage.png`` is stored as ``ReuseMainpagePng``, and an
+    existing page keeps its name, except that ``overwrite_meta`` with a real
+    file name (not an OSW-ID alone) and no name replaces it by the PascalCase
+    file name. A file with another suffix than the page of
+    its OSW-ID is refused. On an existing page, the upload is refused unless
+    ``overwrite`` is true (default false). ``overwrite_meta`` (default false)
+    decides whether the name and label are replaced: with ``overwrite=true``
+    and ``overwrite_meta`` false the stored name and label are kept and the
+    upload is refused when the name would change or a given label differs.
+    ``labels`` replaces the default label (the file name with its suffix, for
+    ``<name>_<OSW-ID><suffixes>`` it is ``<name><suffixes>``). A label has a suffix only if its last dot segment has 1 to 10 letters or digits and at least one letter; it must then match the suffix of the file. The page keeps its
+    uuid. Records the created page in the provenance ledger.
     """
+    label_models = build_labels(labels)
     src = Path(source_path)
     if not src.is_file():
         raise errors.NotFound(f"Local file '{source_path}' does not exist.")
 
-    wf = _file_controller(ctx, target_title)
-    overwrite_opt = OverwriteOptions.true if overwrite else OverwriteOptions.false
-    with open(src, "rb") as fh:
-        stream = _RenamedFile(fh, name or src.name)
-        wf.put(stream, overwrite=overwrite_opt)
+    plan = plan_upload(
+        src.name,
+        target_title,
+        name,
+        lambda full: page_exists(ctx.osw, full),
+        lambda full: stored_name(ctx.osw, full),
+    )
+    wf = WikiFileController(osw=ctx.osw, **plan.controller_kwargs)
+    upload_from_file(wf, src, plan.upload_name, overwrite, overwrite_meta, label_models)
 
     return {
         "title": f"{wf.namespace}:{wf.title}",
         "url": wf.url,
     }
+
+
+def _domain_context(ctx: Context, domain: str, osw, with_ledger: bool) -> Context:
+    """A context for ``domain`` that shares the settings and policy of ``ctx``.
+
+    ``osw`` is the connection to ``domain``. The ledger is the one of ``domain``
+    in the state directory of ``ctx`` when ``with_ledger`` is true.
+    """
+    bare = config.derive_domain(domain)
+    settings = ctx.settings.model_copy(update={"domain": bare})
+    ledger = (
+        Ledger(domain=bare, state_dir=ctx.settings.state_dir) if with_ledger else None
+    )
+    return Context(settings, ctx.policy, osw=osw, ledger=ledger)
+
+
+@operation(
+    group="page",
+    cli_name="copy",
+    surfaces=frozenset({"cli"}),
+    writes=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+)
+def copy_page(
+    ctx: Context,
+    titles: Annotated[list[str], typer.Argument(help="Full titles of the pages.")],
+    source: Annotated[str, typer.Option(help="Domain of the wiki to copy from.")],
+    target: Annotated[str, typer.Option(help="Domain of the wiki to copy to.")],
+    include_files: bool = False,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
+    overwrite: bool = False,
+    dry_run: bool = True,
+) -> dict:
+    """Copy pages with their slots and files from one wiki to another.
+
+    Reads the pages ``titles`` from --source and writes them to --target, with
+    the same rules and result as the import_page tool, but without a size limit
+    and without moving the content through an agent. ``dry_run`` defaults to
+    true: nothing is written and the result tells what would happen; repeat with
+    --no-dry-run to write. An existing page is only replaced with --overwrite.
+    --include-categories also copies the categories of the pages (their type and
+    parent categories, up to --category-depth levels), --include-properties the
+    properties and --include-templates the templates that the pages and the
+    included categories refer to, each only if it is missing on the target.
+    --include-files adds the files that any copied page refers to. Items are
+    never copied as dependencies. Written pages are recorded in the ledger of
+    the target.
+    """
+    connections = []
+    try:
+        source_osw = ctx.osw_for(config.derive_connect_domain(source))
+        connections.append((source_osw, source))
+        target_osw = ctx.osw_for(config.derive_connect_domain(target))
+        connections.append((target_osw, target))
+        source_ctx = _domain_context(ctx, source, source_osw, with_ledger=False)
+        target_ctx = _domain_context(ctx, target, target_osw, with_ledger=True)
+        envelope, _info = build_envelope(
+            source_ctx,
+            titles,
+            include_categories=include_categories,
+            category_depth=category_depth,
+            include_properties=include_properties,
+            include_templates=include_templates,
+            include_files=include_files,
+            cap=None,
+        )
+        return apply_envelope(
+            target_ctx,
+            envelope,
+            overwrite=overwrite,
+            dry_run=dry_run,
+            tool="copy_page",
+        )
+    finally:
+        for connection, iri in connections:
+            _close_quietly(connection, iri)
+
+
+@operation(
+    group="page",
+    cli_name="save-package",
+    surfaces=frozenset({"cli"}),
+    read_only_hint=True,
+    idempotent_hint=True,
+)
+def save_package_to_dir(
+    ctx: Context,
+    titles: Annotated[list[str], typer.Argument(help="Full titles of the pages.")],
+    target_dir: Annotated[
+        str, typer.Option("--dir", help="Directory to write the page package to.")
+    ],
+    include_files: bool = False,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
+    overwrite: bool = False,
+) -> dict:
+    """Save pages, their files and dependencies as a page package directory.
+
+    Writes ``packages.json``, ``transfer.json`` and one file per slot to --dir,
+    in the layout of a page package, so the result can be edited or put under
+    version control. The dependency options are those of ``osw page copy``. Has
+    no size limit. Existing files are only replaced with --overwrite. Writes
+    nothing to the wiki. Write the directory to a wiki with
+    ``osw page load-package``.
+    """
+    envelope, info = build_envelope(
+        ctx,
+        titles,
+        include_categories=include_categories,
+        category_depth=category_depth,
+        include_properties=include_properties,
+        include_templates=include_templates,
+        include_files=include_files,
+        cap=None,
+    )
+    target = Path(target_dir)
+    result = write_package_dir(envelope, target, overwrite=overwrite)
+    return {
+        "titles": info["titles"],
+        "path": str(target),
+        "files": result["files"],
+        "pages": [_title_of(p) for p in envelope.pages],
+        "dependencies": [d.dict() for d in envelope.dependencies],
+        "dependencies_complete": envelope.dependencies_complete,
+        "hint": info["hint"],
+    }
+
+
+@operation(
+    group="page",
+    cli_name="load-package",
+    surfaces=frozenset({"cli"}),
+    writes=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+)
+def load_package_from_dir(
+    ctx: Context,
+    source_dir: Annotated[
+        str, typer.Option("--dir", help="Page package directory to read.")
+    ],
+    overwrite: bool = False,
+    dry_run: bool = True,
+) -> dict:
+    """Write a page package directory to the active wiki.
+
+    Reads ``packages.json``, the slot files and the binaries that it lists from
+    --dir, for example a directory made by ``osw page save-package``, with the
+    same rules and result as ``osw page copy``. ``dry_run`` defaults to true:
+    nothing is written and the result tells what would happen; repeat with
+    --no-dry-run to write. An existing page is only replaced with --overwrite;
+    dependency pages from ``transfer.json`` are never overwritten. In a
+    directory without ``transfer.json`` every page is a requested page. Written
+    pages are recorded in the ledger of the active instance.
+    """
+    source = Path(source_dir)
+    try:
+        if not source.is_dir():
+            raise errors.NotFound(f"'{source_dir}' is not a directory.")
+        envelope = read_package_dir(ctx.osw.site, source)
+    except OSError as exc:
+        raise _access_error("read", source_dir, exc) from None
+    return apply_envelope(
+        ctx,
+        envelope,
+        overwrite=overwrite,
+        dry_run=dry_run,
+        tool="load_package_from_dir",
+    )
 
 
 @operation(
@@ -271,7 +497,7 @@ def status_instances(ctx: Context) -> dict:
                 # Not ctx.osw: that one is cached and bound to the active
                 # instance. These connections are ours alone, so we close each
                 # one instead of leaving it open for the rest of the command.
-                connection = ctx.osw_for(config.derive_domain(iri))
+                connection = ctx.osw_for(config.derive_connect_domain(iri))
                 entry["connected"] = True
                 _close_quietly(connection, iri)
         except Exception as exc:

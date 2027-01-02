@@ -660,9 +660,9 @@ def test_download_file_with_the_real_controller_writes_the_file(
     runner, configured_env, monkeypatch, tmp_path
 ):
     """The controller gets a title but no name; get() must still work (#237)."""
-    from types import SimpleNamespace
 
     from osw.controller.file.wiki import OSW, WikiFileController
+    from tests.wtpage_fakes import make_wtsite
 
     class RawStream(io.BytesIO):
         """urllib3's response body, whose read() takes decode_content."""
@@ -682,7 +682,7 @@ def test_download_file_with_the_real_controller_writes_the_file(
         # The real class with the arguments _file_controller passes; only the
         # session is a placeholder, set after construction so nothing connects.
         controller = WikiFileController(osw=None, **kwargs)
-        controller.osw = OSW.construct(site=SimpleNamespace(mw_site=mw_site))
+        controller.osw = OSW.construct(site=make_wtsite(mw_site))
         built.update(kwargs)
         return controller
 

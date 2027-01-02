@@ -253,9 +253,9 @@ class _RawStream(BytesIO):
 
 def _real_controllers(monkeypatch, content: bytes, headers: dict) -> list:
     """Make files.WikiFileController build real controllers; return them."""
-    from types import SimpleNamespace
 
     from osw.controller.file.wiki import OSW, WikiFileController
+    from tests.wtpage_fakes import make_wtsite
 
     mw_site = MagicMock()
     mw_site.scheme, mw_site.host, mw_site.path = "https", "wiki.example.org", "/w/"
@@ -267,7 +267,7 @@ def _real_controllers(monkeypatch, content: bytes, headers: dict) -> list:
     def real_controller(osw, **kwargs):
         # Set the session after construction, so the controller never connects
         controller = WikiFileController(osw=None, **kwargs)
-        controller.osw = OSW.construct(site=SimpleNamespace(mw_site=mw_site))
+        controller.osw = OSW.construct(site=make_wtsite(mw_site))
         built.append(controller)
         return controller
 

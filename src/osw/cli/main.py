@@ -364,7 +364,7 @@ _GROUP_HELP = {
     "instances": "The OSL instances this process can connect to: list them, "
     "or check each one.",
     "ledger": "The local provenance ledger of pages written from here.",
-    "page": "Copy pages between wikis, or save them as a page package.",
+    "page": "Copy pages between wikis, or save them as a page package and load it.",
     "schema": "Category JSON Schemas.",
     "search": "Find pages. OSW pages are titled by OSW-ID, so use 'ask' "
     "to search by name.",

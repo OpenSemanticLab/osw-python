@@ -1,10 +1,12 @@
 """Page transfer between wikis: export a page as a package, import it elsewhere.
 
-``export_page`` reads a page (all slots, its file binary, optionally the files it
-refers to and the pages it depends on) and returns one base64 package.
-``import_page`` writes such a package to the connected wiki. Both are MCP-only:
-the package is a base64 string, which an agent moves between two MCP servers
-without reading it.
+``export_page`` reads pages (all slots, the file binaries, optionally the files
+they refer to and the categories, properties and templates they depend on) and
+returns one base64 package. ``import_page`` writes such a package to the
+connected wiki. Both are MCP-only: the package is a base64 string, which an
+agent moves between two MCP servers without reading it. ``save_page_package``
+writes the same content as a page package directory and ``load_page_package``
+writes such a directory to the connected wiki.
 
 The core is in two plain functions, :func:`build_envelope` and
 :func:`apply_envelope`, which the CLI copy command calls directly with a size
@@ -19,6 +21,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import re
 import urllib.parse
 from datetime import datetime, timezone
@@ -30,7 +33,7 @@ import mwclient.errors
 from pydantic.v1 import ValidationError as PydanticValidationError
 
 from osw.controller.file.wiki import assert_upload_success, reraise_upload_error
-from osw.controller.page_package import get_required_pages_from_content
+from osw.controller.page_package import PATTERNS
 from osw.model.page_package import (
     NAMESPACE_CONST_TO_NAMESPACE_MAPPING,
     PagePackage,
@@ -71,6 +74,9 @@ PAGE_PACKAGE_GUIDANCE = (
     "change them and break the copied page. Recommended ways: a change in a dev "
     "branch of the page package, a new version of the page package, or a page patch."
 )
+
+# Number of category levels that include_categories follows by default.
+DEFAULT_CATEGORY_DEPTH = 10
 
 _DEPENDENCY_ATTENTION = frozenset({"exists_differs", "missing", "exists_unchecked"})
 
@@ -133,61 +139,181 @@ def _envelope_bytes(envelope: PageTransferEnvelope) -> bytes:
 
 
 def _cli_command(
-    title: str, domain: str, include_files: bool, dependency_depth: int
+    titles: list[str],
+    domain: str,
+    *,
+    include_categories: bool,
+    category_depth: int,
+    include_properties: bool,
+    include_templates: bool,
+    include_files: bool,
 ) -> str:
-    command = f'osw page copy "{title}" --source {domain} --target <TARGET_DOMAIN>'
+    quoted = " ".join(f'"{title}"' for title in titles)
+    command = f"osw page copy {quoted} --source {domain} --target <TARGET_DOMAIN>"
     if include_files:
         command += " --include-files"
-    if dependency_depth:
-        command += f" --dependency-depth {dependency_depth}"
+    if include_categories:
+        command += " --include-categories"
+        if category_depth != DEFAULT_CATEGORY_DEPTH:
+            command += f" --category-depth {category_depth}"
+    if include_properties:
+        command += " --include-properties"
+    if include_templates:
+        command += " --include-templates"
     return command
 
 
-def _page_refs(page) -> list[str]:
-    """Titles of the pages that the slots of ``page`` refer to, sorted."""
-    refs: set[str] = set()
-    for slot in page._slots:
-        content = page.get_slot_content(slot)
-        if content is None:
-            continue
-        refs.update(get_required_pages_from_content(slot, content))
-    return sorted(refs)
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _category_types(page) -> list[str]:
+    """The ``Category:`` titles in ``type`` of the jsondata of ``page``."""
+    jsondata = page.get_slot_content("jsondata")
+    if not isinstance(jsondata, dict):
+        return []
+    return [
+        v
+        for v in _as_list(jsondata.get("type"))
+        if isinstance(v, str) and v.startswith("Category:")
+    ]
+
+
+def _category_parents(page) -> list[str]:
+    """The parent categories of ``page``, in order and without duplicates.
+
+    Taken from ``subclass_of`` in the jsondata, and from the ``$ref`` of the
+    ``allOf`` entries and the string entries of ``@context`` in the jsonschema.
+    The URLs in the jsonschema are found with the controller pattern
+    ``Category string with prefix in context and allOf``.
+    """
+    parents: list[str] = []
+    jsondata = page.get_slot_content("jsondata")
+    if isinstance(jsondata, dict):
+        parents.extend(
+            v
+            for v in _as_list(jsondata.get("subclass_of"))
+            if isinstance(v, str) and v.startswith("Category:")
+        )
+    schema = page.get_slot_content("jsonschema")
+    if isinstance(schema, dict):
+        urls = [
+            entry.get("$ref") if isinstance(entry, dict) else None
+            for entry in _as_list(schema.get("allOf"))
+        ]
+        urls.extend(_as_list(schema.get("@context")))
+        pattern = PATTERNS["Category string with prefix in context and allOf"]
+        for url in urls:
+            # the pattern needs one character before "/wiki": a quote
+            match = pattern.pattern.search('"' + url) if isinstance(url, str) else None
+            if match:
+                parents.append(urllib.parse.unquote(match.group(1)))
+    return list(dict.fromkeys(parents))
+
+
+def _property_refs(page) -> list[str]:
+    """The ``Property:`` titles in the ``@context`` of the jsonschema of ``page``.
+
+    The ``@id`` values of the entries are found with the controller pattern
+    ``Property string with prefix and @id``. A plain string value, for example
+    ``"name": "Property:HasName"``, is a reference as well.
+    """
+    schema = page.get_slot_content("jsonschema")
+    if not isinstance(schema, dict):
+        return []
+    text = json.dumps(_as_list(schema.get("@context")), indent=4, ensure_ascii=False)
+    found = re.findall(
+        PATTERNS["Property string with prefix and @id"].pattern.pattern, text
+    )
+    for entry in _as_list(schema.get("@context")):
+        found.extend(
+            v
+            for v in (entry.values() if isinstance(entry, dict) else [entry])
+            if isinstance(v, str) and v.startswith("Property:")
+        )
+    return list(dict.fromkeys(found))
+
+
+_TEMPLATE_NAMESPACES = ("JsonSchema", "Template", "Module", "MediaWiki")
+
+
+def _template_refs(page) -> list[str]:
+    """Template, JsonSchema, Module and MediaWiki titles that the jsonschema of
+    ``page`` refers to by URL. Other namespaces (Item:, Property:, ...) are ignored."""
+    schema = page.get_slot_content("jsonschema")
+    if not isinstance(schema, dict):
+        return []
+    text = json.dumps(schema, indent=4, ensure_ascii=False)
+    found = re.findall(PATTERNS["Template strings"].pattern.pattern, text, re.MULTILINE)
+    return list(
+        dict.fromkeys(
+            t for t in found if t.split(":", 1)[0] in _TEMPLATE_NAMESPACES and ":" in t
+        )
+    )
 
 
 # -- export -----------------------------------------------------------------
 def build_envelope(
     ctx: Context,
-    title: str,
+    titles: list[str],
     *,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
     include_files: bool = False,
-    dependency_depth: int = 0,
     max_dependencies: int = 200,
     cap: Optional[int],
 ) -> tuple[PageTransferEnvelope, dict]:
-    """Read ``title`` from the connected wiki into a transfer envelope.
+    """Read ``titles`` from the connected wiki into a transfer envelope.
 
     ``cap`` is the largest allowed size in bytes of the JSON envelope; ``None``
     means no limit. Exceeding it raises ``TooLarge`` with the ``osw page copy``
-    command line for this title.
+    command line for these titles.
+
+    Every requested title must exist. Dependencies are collected by type:
+    categories (the ``type`` and the parent categories, up to ``category_depth``
+    levels), properties and templates (referred to by the requested pages and
+    the included categories) and, with ``include_files``, the files that any
+    collected page refers to. Items are never collected. A dependency whose type
+    is not included is listed with ``included`` false when a requested page
+    refers to it directly.
 
     Returns ``(envelope, info)``. ``info`` holds ``files`` (title, size and
-    sha256 of each binary), ``hint`` (text or ``None``) and ``title``. Turn both
+    sha256 of each binary), ``hint`` (text or ``None``) and ``titles``. Turn both
     into the export result with :func:`export_result`.
     """
-    _check_title(title)
-    if dependency_depth < 0:
-        raise errors.InvalidInput("dependency_depth must not be negative.")
+    if isinstance(titles, str):
+        raise errors.InvalidInput("titles must be a list of titles, not a string.")
+    requested = list(dict.fromkeys(titles))
+    if not requested:
+        raise errors.InvalidInput("titles must contain at least one page title.")
+    for title in requested:
+        _check_title(title)
+    if category_depth < 1:
+        raise errors.InvalidInput("category_depth must be at least 1.")
     if max_dependencies < 1:
         raise errors.InvalidInput("max_dependencies must be at least 1.")
     site = ctx.osw.site
     domain = _source_domain(ctx)
 
     def too_large(detail: str) -> errors.TooLarge:
+        command = _cli_command(
+            requested,
+            domain,
+            include_categories=include_categories,
+            category_depth=category_depth,
+            include_properties=include_properties,
+            include_templates=include_templates,
+            include_files=include_files,
+        )
         return errors.TooLarge(
             f"{detail} The limit is {cap} bytes (OSW_MAX_FILE_BYTES; file bytes "
             "are base64 inside the package, so a file may be at most about 3/4 "
-            "of the limit). Copy the page with the CLI instead, which has no "
-            f"limit: {_cli_command(title, domain, include_files, dependency_depth)}"
+            "of the limit). Copy the pages with the CLI instead, which has no "
+            f"limit: {command}"
         )
 
     fetched: dict[str, Any] = {}
@@ -197,59 +323,108 @@ def build_envelope(
             fetched[page_title] = _get_page(site, page_title)
         return fetched[page_title]
 
-    root = get(title)
-    if not root.exists:
-        raise errors.NotFound(f"Page '{title}' does not exist.")
+    missing = [t for t in requested if not get(t).exists]
+    if missing:
+        names = ", ".join(f"'{t}'" for t in missing)
+        raise errors.NotFound(
+            f"Page {names} does not exist."
+            if len(missing) == 1
+            else f"Pages {names} do not exist."
+        )
 
     hints: list[str] = []
-
-    # files referenced by the requested page
-    file_titles: list[str] = []
-    if include_files:
-        for ref in sorted(root.find_file_page_refs_in_slots()):
-            if ref == title:
-                continue
-            if get(ref).exists:
-                file_titles.append(ref)
-            else:
-                hints.append(f"File page '{ref}' does not exist on the source.")
-
-    # dependency walk, breadth first
-    excluded = {title, *file_titles}
-    found: dict[str, int] = {}
+    found: list[PageTransferDependency] = []
+    seen = set(requested)
     complete = True
-    queue: list[tuple[str, int]] = [(title, 0)]
-    while queue and complete:
-        current, depth = queue.pop(0)
-        page = get(current)
-        if not page.exists:
-            continue
-        for dep in _page_refs(page):
-            if dep in excluded or dep in found:
-                continue
-            if len(found) >= max_dependencies:
-                complete = False
-                break
-            found[dep] = depth + 1
-            queue.append((dep, depth + 1))
+
+    def add(dep_title: str, kind: str, depth: int, include: bool) -> bool:
+        """Record a dependency; True when it is new and included.
+
+        A title that is already known is not recorded again. Past
+        ``max_dependencies`` nothing is recorded and the walk is incomplete.
+        """
+        nonlocal complete
+        if dep_title in seen:
+            return False
+        if len(found) >= max_dependencies:
+            complete = False
+            return False
+        seen.add(dep_title)
+        included = include and bool(get(dep_title).exists)
+        found.append(
+            PageTransferDependency(
+                title=dep_title, depth=depth, included=included, kind=kind
+            )
+        )
+        return included
+
+    # categories: the types of the requested pages, then their parents
+    seeds: list[str] = []
+    for title in requested:
+        # a category page is not a member of its own type category
+        if _namespace_name(title) != "Category":
+            seeds.extend(_category_types(get(title)))
+        seeds.extend(_category_parents(get(title)))
+    seeds = list(dict.fromkeys(seeds))
+    if include_categories:
+        queue: list[tuple[str, int]] = []
+        for seed in seeds:
+            if add(seed, "category", 1, True):
+                queue.append((seed, 1))
+        while queue and complete:
+            current, depth = queue.pop(0)
+            for parent in _category_parents(get(current)):
+                if add(parent, "category", depth + 1, depth < category_depth):
+                    queue.append((parent, depth + 1))
+    else:
+        for seed in seeds:
+            add(seed, "category", 1, False)
+    categories = [d.title for d in found if d.kind == "category" and d.included]
+
+    # properties and templates of the requested pages and the included categories
+    for kind, enabled, refs in (
+        ("property", include_properties, _property_refs),
+        ("template", include_templates, _template_refs),
+    ):
+        for source in requested + (categories if enabled else []):
+            for ref in refs(get(source)):
+                add(ref, kind, 1, enabled)
+
     if not complete:
         hints.append(
             f"The dependency walk stopped at max_dependencies={max_dependencies}; "
             "deeper dependencies were not checked."
         )
 
-    dependencies = [
-        PageTransferDependency(
-            title=dep,
-            depth=depth,
-            included=depth <= dependency_depth and bool(get(dep).exists),
-        )
-        for dep, depth in found.items()
-    ]
-    included = [d for d in dependencies if d.included]
-    included.sort(key=lambda d: -d.depth)  # stable: deepest first
+    # files that any collected page refers to; a file page is not scanned
+    file_titles: list[str] = []
+    if include_files:
+        collected = requested + [d.title for d in found if d.included]
+        for source in collected:
+            if _is_file_title(source):
+                continue
+            for ref in sorted(get(source).find_file_page_refs_in_slots()):
+                if ref in seen or ref in file_titles:
+                    continue
+                if get(ref).exists:
+                    file_titles.append(ref)
+                else:
+                    hint = f"File page '{ref}' does not exist on the source."
+                    if hint not in hints:
+                        hints.append(hint)
 
-    order = [d.title for d in included] + file_titles + [title]
+    included = [d for d in found if d.included]
+    by_depth = sorted(
+        (d for d in included if d.kind == "category"), key=lambda d: -d.depth
+    )  # stable: deepest first
+    # category schemas refer to properties and templates, so these come first
+    order = (
+        [d.title for d in included if d.kind == "property"]
+        + [d.title for d in included if d.kind == "template"]
+        + [d.title for d in by_depth]
+        + file_titles
+        + requested
+    )
     estimate = 0
     files: list[dict] = []
     pages: list[PagePackagePage] = []
@@ -288,17 +463,18 @@ def build_envelope(
     envelope = PageTransferEnvelope(
         source=PageTransferSource(
             domain=domain,
-            url=_page_url(domain, title),
+            url=_page_url(domain, requested[0]),
             revision_ids=revision_ids,
             exported_at=_now(),
         ),
         pages=pages,
-        dependencies=dependencies,
+        titles=requested,
+        dependencies=found,
         dependencies_complete=complete,
     )
     if cap is not None and len(_envelope_bytes(envelope)) > cap:
         raise too_large("The package is larger than the limit.")
-    info = {"title": title, "files": files, "hint": " ".join(hints) or None}
+    info = {"titles": requested, "files": files, "hint": " ".join(hints) or None}
     return envelope, info
 
 
@@ -306,7 +482,7 @@ def export_result(envelope: PageTransferEnvelope, info: dict) -> dict:
     """The ``export_page`` result for an envelope and the ``info`` of ``build_envelope``."""
     data = _envelope_bytes(envelope)
     return {
-        "title": info["title"],
+        "titles": info["titles"],
         "package": base64.b64encode(data).decode("ascii"),
         "sha256": _sha256(data),
         "size": len(data),
@@ -326,30 +502,42 @@ def export_result(envelope: PageTransferEnvelope, info: dict) -> dict:
 )
 def export_page(
     ctx: Context,
-    title: str,
+    titles: list[str],
     include_files: bool = False,
-    dependency_depth: int = 0,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
     max_dependencies: int = 200,
 ) -> dict:
-    """Export a page with all its slots as one base64 package for import_page.
+    """Export pages with all their slots as one base64 package for import_page.
 
-    Pass the returned ``package`` and ``sha256`` to import_page on another
-    instance. A File page carries its binary. With include_files, the files
-    the page refers to are added with their binaries. Dependencies (pages the
-    slots refer to) are always listed with their depth; those with
-    depth <= dependency_depth are also included with their content. The walk
-    stops after max_dependencies titles and says so in dependencies_complete
-    and hint. The package is limited to OSW_MAX_FILE_BYTES decoded bytes
-    (default 10000000); file bytes are base64 inside the package, so a file is
-    limited to about 7.5 MB at the default. Over the limit the call fails and
-    names the CLI fallback, `osw page copy "<title>" --source <source domain>
-    --target <target domain>`, which has no limit. A missing page is an error.
+    ``titles`` is a list of full page titles. Pass the returned ``package`` and
+    ``sha256`` to import_page on another instance. A File page carries its
+    binary. With include_files, the files that the pages and the included
+    dependencies refer to are added with their binaries. Dependencies are
+    collected by type: include_categories adds the categories of the pages
+    (their ``type`` and parent categories, up to category_depth levels, default
+    10), include_properties the properties and include_templates the templates
+    (for example JsonSchema pages) that the pages and the included categories
+    refer to. Items are never collected. A dependency of a type that is not
+    included is still listed, with included false, when a page refers to it
+    directly. The walk stops after max_dependencies listed dependencies and
+    says so in dependencies_complete and hint. The package is limited to
+    OSW_MAX_FILE_BYTES decoded bytes (default 10000000); file bytes are base64
+    inside the package, so a file is limited to about 7.5 MB at the default.
+    Over the limit the call fails and names the CLI fallback, `osw page copy
+    "<title>" --source <source domain> --target <target domain>`, which has no
+    limit. A missing page is an error.
     """
     envelope, info = build_envelope(
         ctx,
-        title,
+        titles,
+        include_categories=include_categories,
+        category_depth=category_depth,
+        include_properties=include_properties,
+        include_templates=include_templates,
         include_files=include_files,
-        dependency_depth=dependency_depth,
         max_dependencies=max_dependencies,
         cap=ctx.settings.max_file_bytes,
     )
@@ -358,6 +546,10 @@ def export_page(
 
 # -- save as page package directory ----------------------------------------
 PACKAGES_FILE = "packages.json"
+# Next to packages.json: what a plain page package cannot say (which pages were
+# requested, the dependencies and their origin).
+TRANSFER_FILE = "transfer.json"
+TRANSFER_FORMAT = "osw-page-transfer"
 
 
 def _package_layout(
@@ -407,6 +599,11 @@ def _package_layout(
     return files, entries
 
 
+def _requested_titles(envelope: PageTransferEnvelope) -> list[str]:
+    """The requested titles; for an old envelope without ``titles`` the last page."""
+    return envelope.titles or [_title_of(envelope.pages[-1])]
+
+
 def write_package_dir(
     envelope: PageTransferEnvelope, target: Path, *, overwrite: bool = False
 ) -> dict:
@@ -415,14 +612,16 @@ def write_package_dir(
     The layout is the one ``WtPage.dump`` writes: slot files
     ``<Namespace>/<name>.slot_<slot>.<content model>``, the binary of a File page
     at ``<Namespace>/<name>``, and one ``packages.json`` (a ``PagePackageBundle``)
-    that lists them by URL path, without inline content. Refuses to replace an
-    existing file unless ``overwrite`` is true, and checks that before writing
-    anything. Returns the relative paths written; never an absolute path.
+    that lists them by URL path, without inline content. ``transfer.json`` holds
+    the requested titles, the dependencies and the origin, which
+    :func:`read_package_dir` uses. Refuses to replace an existing file unless
+    ``overwrite`` is true, and checks that before writing anything. Returns the
+    relative paths written; never an absolute path.
     """
     layout, package_pages = _package_layout(envelope)
     target.mkdir(parents=True, exist_ok=True)
 
-    requested = _title_of(envelope.pages[-1])
+    requested = _requested_titles(envelope)[0]
     global_id = "page-copy." + re.sub(r"[^A-Za-z0-9._-]", "_", requested)
     bundle = PagePackageBundle(
         packages={
@@ -438,7 +637,23 @@ def write_package_dir(
             )
         }
     )
-    written = [(Path(PACKAGES_FILE), "packages", b""), *layout]
+    transfer = {
+        "format": TRANSFER_FORMAT,
+        "version": 1,
+        "titles": _requested_titles(envelope),
+        "dependencies": [d.dict(exclude_none=True) for d in envelope.dependencies],
+        "dependencies_complete": envelope.dependencies_complete,
+        "source": envelope.source.dict(),
+    }
+    written = [
+        (Path(PACKAGES_FILE), "packages", b""),
+        (
+            Path(TRANSFER_FILE),
+            "transfer",
+            json.dumps(transfer, indent=4, ensure_ascii=False).encode("utf-8"),
+        ),
+        *layout,
+    ]
     if not overwrite:
         existing = [
             str(rel.as_posix()) for rel, _, _ in written if (target / rel).exists()
@@ -469,24 +684,30 @@ def write_package_dir(
 )
 def save_page_package(
     ctx: Context,
-    title: str,
+    titles: list[str],
     dir_name: str,
     include_files: bool = False,
-    dependency_depth: int = 0,
+    include_categories: bool = False,
+    category_depth: int = DEFAULT_CATEGORY_DEPTH,
+    include_properties: bool = False,
+    include_templates: bool = False,
     max_dependencies: int = 200,
     overwrite: bool = False,
 ) -> dict:
-    """Save a page and its files as a page package in the files directory.
+    """Save pages and their files as a page package in the files directory.
 
-    ``dir_name`` is a bare directory name (no path) inside the
-    operator-configured files directory; it is created when missing. It gets a
-    ``packages.json`` and one file per slot, in the layout of a page package
-    that the osw page package tools read: dependencies listed by
-    dependency_depth are included as pages, include_files adds the files the page
-    refers to. Existing files are only replaced when ``overwrite`` is true.
-    The size limit OSW_MAX_FILE_BYTES applies; over it use `osw page save-package`
-    on the command line. Writes nothing to the wiki. Returns the title, the
-    directory name and the relative file names, never a path.
+    ``titles`` is a list of full page titles. ``dir_name`` is a bare directory
+    name (no path) inside the operator-configured files directory; it is
+    created when missing. It gets a ``packages.json``, a ``transfer.json`` and
+    one file per slot, in the layout of a page package that the osw page
+    package tools read. Dependencies are collected as in export_page:
+    include_categories, include_properties and include_templates add those
+    pages, include_files adds the files that the collected pages refer to.
+    Existing files are only replaced when ``overwrite`` is true. The size limit
+    OSW_MAX_FILE_BYTES applies; over it use `osw page save-package` on the
+    command line. Writes nothing to the wiki. Load the directory into a wiki
+    with load_page_package. Returns the titles, the directory name and the
+    relative file names, never a path.
     """
     root = _files_root(ctx.settings)
     target = resolve_bare_name(root, dir_name)
@@ -497,9 +718,12 @@ def save_page_package(
         raise _access_error("check", dir_name, exc) from None
     envelope, info = build_envelope(
         ctx,
-        title,
+        titles,
+        include_categories=include_categories,
+        category_depth=category_depth,
+        include_properties=include_properties,
+        include_templates=include_templates,
         include_files=include_files,
-        dependency_depth=dependency_depth,
         max_dependencies=max_dependencies,
         cap=ctx.settings.max_file_bytes,
     )
@@ -508,7 +732,7 @@ def save_page_package(
     except OSError as exc:
         raise _access_error("write", dir_name, exc) from None
     return {
-        "title": title,
+        "titles": info["titles"],
         "dir_name": dir_name,
         "files": result["files"],
         "pages": [_title_of(p) for p in envelope.pages],
@@ -516,6 +740,136 @@ def save_page_package(
         "dependencies_complete": envelope.dependencies_complete,
         "hint": info["hint"],
     }
+
+
+# -- load a page package directory ------------------------------------------
+def _load_json_file(path: Path, rel: str, what: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise errors.InvalidInput(f"'{rel}' ({what}) is not valid JSON: {exc}") from exc
+
+
+def read_package_dir(site: WtSite, source: Path) -> PageTransferEnvelope:
+    """Read a page package directory into a transfer envelope.
+
+    The inverse of :func:`write_package_dir`. The reading is done by
+    ``WtSite.read_page_package`` in strict mode, without a request to the wiki:
+    it reads ``packages.json``, the slot files and the binaries it lists, and sets
+    the content model of each slot from the file suffix. This function converts
+    the pages with ``to_package_page``, as :func:`build_envelope` does, and
+    computes the digest of each binary. With a ``transfer.json`` the requested
+    titles, dependencies and origin are taken from it. Without one (a plain page
+    package) every page is a requested page, the origin domain is the host of the
+    package ``baseURL`` and there are no revision ids. Raises ``InvalidInput``
+    naming the relative path for a file that is missing, not valid JSON or
+    outside the directory. A path of the file system is never part of the message.
+    """
+    try:
+        result = site.read_page_package(
+            WtSite.ReadPagePackageParam(storage_path=source, offline=True, strict=True)
+        )
+    except (FileNotFoundError, ValueError, KeyError, PydanticValidationError) as exc:
+        # JSONDecodeError is a ValueError. Strip the directory from its message.
+        message = getattr(exc, "msg", None) or str(exc)
+        message = message.replace(str(source) + os.sep, "").replace(str(source), ".")
+        message = message.replace(os.sep, "/")
+        raise errors.InvalidInput(message) from None
+    pages: list[PagePackagePage] = []
+    for page in result.pages:
+        package_page = page.to_package_page(
+            unknown_namespace_in_main=True, include_label=False
+        )
+        file_path = result.file_paths.get(page.title)
+        if file_path is not None:
+            raw = file_path.read_bytes()
+            package_page.file_content_base64 = base64.b64encode(raw).decode("ascii")
+            package_page.file_sha256 = _sha256(raw)
+        pages.append(package_page)
+    base_url = next(
+        (p.baseURL for p in result.package_bundle.packages.values() if p.baseURL), ""
+    )
+
+    transfer_file = source / TRANSFER_FILE
+    if transfer_file.is_file():
+        transfer = _load_json_file(transfer_file, TRANSFER_FILE, "transfer data")
+        if (
+            not isinstance(transfer, dict)
+            or transfer.get("format") != TRANSFER_FORMAT
+            or transfer.get("version") != 1
+        ):
+            raise errors.InvalidInput(
+                f"'{TRANSFER_FILE}' is not in the format {TRANSFER_FORMAT!r} version 1."
+            )
+        try:
+            return PageTransferEnvelope(
+                source=PageTransferSource.parse_obj(transfer.get("source")),
+                pages=pages,
+                titles=transfer.get("titles") or None,
+                dependencies=[
+                    PageTransferDependency.parse_obj(d)
+                    for d in transfer.get("dependencies", [])
+                ],
+                dependencies_complete=transfer.get("dependencies_complete", True),
+            )
+        except PydanticValidationError as exc:
+            raise errors.InvalidInput(
+                f"'{TRANSFER_FILE}' does not validate: {exc}"
+            ) from exc
+    domain = urllib.parse.urlparse(base_url).netloc
+    return PageTransferEnvelope(
+        source=PageTransferSource(
+            domain=domain, url=base_url, revision_ids={}, exported_at=_now()
+        ),
+        pages=pages,
+        titles=[_title_of(p) for p in pages],
+    )
+
+
+@operation(
+    group="page",
+    surfaces=frozenset({"mcp"}),
+    available=lambda s: s.files_dir is not None,
+    writes=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+)
+def load_page_package(
+    ctx: Context,
+    dir_name: str,
+    overwrite: bool = False,
+    dry_run: bool = True,
+) -> dict:
+    """Write a page package directory from the files directory to this instance.
+
+    ``dir_name`` is a bare directory name (no path) inside the
+    operator-configured files directory, for example one made by
+    save_page_package. Reads ``packages.json``, the slot files and the binaries
+    that it lists. ``dry_run`` defaults to true: nothing is written, the result
+    tells what would happen; repeat with dry_run=false. The result and the rules
+    are those of import_page: the requested pages are skipped when they exist
+    and overwrite is false, dependency pages are never overwritten, a file is
+    uploaded before the slots of its page, and there is no rollback. In a
+    directory without ``transfer.json`` (a plain page package) every page is a
+    requested page. A missing file or a name that points outside the directory
+    is an error before anything is written. Every written page is recorded in
+    the ledger.
+    """
+    root = _files_root(ctx.settings)
+    source = resolve_bare_name(root, dir_name)
+    try:
+        if not source.is_dir():
+            raise errors.NotFound(f"'{dir_name}' is not a directory.")
+        envelope = read_package_dir(ctx.osw.site, source)
+    except OSError as exc:
+        raise _access_error("read", dir_name, exc) from None
+    return apply_envelope(
+        ctx,
+        envelope,
+        overwrite=overwrite,
+        dry_run=dry_run,
+        tool="load_page_package",
+    )
 
 
 # -- import -----------------------------------------------------------------
@@ -671,7 +1025,7 @@ def apply_envelope(
     binaries = _check_envelope(envelope)
     site = ctx.osw.site
     included = {d.title for d in envelope.dependencies if d.included}
-    last = len(envelope.pages) - 1
+    requested = set(_requested_titles(envelope))
 
     results: list[dict] = []
     status: dict[str, str] = {}
@@ -679,10 +1033,14 @@ def apply_envelope(
     declared: Optional[bool] = None
     copied_at = _now()
 
-    for index, package_page in enumerate(envelope.pages):
+    for package_page in envelope.pages:
         title = _title_of(package_page)
         role = (
-            "page" if index == last else "dependency" if title in included else "file"
+            "page"
+            if title in requested
+            else "dependency"
+            if title in included
+            else "file"
         )
         entry: dict = {
             "title": title,
@@ -724,9 +1082,18 @@ def apply_envelope(
             entry["action"] = action
 
             if action in ("create", "update") and not dry_run:
-                url = _page_url(envelope.source.domain, title)
+                url = (
+                    _page_url(envelope.source.domain, title)
+                    if envelope.source.domain
+                    else None
+                )
                 revision = envelope.source.revision_ids.get(title)
-                summary = f"{SUMMARY_PREFIX} copied from {url} revision {revision}"
+                if url is None:
+                    summary = f"{SUMMARY_PREFIX} loaded from a page package directory"
+                else:
+                    summary = f"{SUMMARY_PREFIX} copied from {url}"
+                    if revision is not None:
+                        summary += f" revision {revision}"
                 if file_differs:
                     _upload(site, title, binaries[title], summary)
                     uploaded = True
@@ -735,13 +1102,17 @@ def apply_envelope(
                 contents: dict[str, Any] = {}
                 for name, slot in package_page.slots.items():
                     content = slot.content
-                    if name == "jsondata" and declared and isinstance(content, dict):
+                    if (
+                        name == "jsondata"
+                        and declared
+                        and url is not None
+                        and isinstance(content, dict)
+                    ):
                         content = copy.deepcopy(content)
-                        content[COPIED_FROM_KEY] = {
-                            "url": url,
-                            "revision_id": revision,
-                            "copied_at": copied_at,
-                        }
+                        origin = {"url": url, "revision_id": revision}
+                        if revision is None:
+                            del origin["revision_id"]
+                        content[COPIED_FROM_KEY] = {**origin, "copied_at": copied_at}
                     contents[name] = content
                 target.write_slots(
                     contents,
@@ -858,8 +1229,8 @@ def import_page(
     would happen. Run it first, then repeat with dry_run=false. The package is
     refused before any write when it is not valid base64 or JSON, its sha256
     differs, its format is unknown or it exceeds OSW_MAX_FILE_BYTES. The
-    requested page and its files are skipped when they exist and overwrite is
-    false; dependency pages are never overwritten and are reported as created,
+    requested pages and their files are skipped when they exist and overwrite
+    is false; dependency pages are never overwritten and are reported as created,
     missing, exists_identical, exists_differs or exists_unchecked. A file is
     uploaded before the slots of its page, and all slots of a page are written
     in one edit. There is no rollback: on the first failure the page is

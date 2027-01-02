@@ -17,6 +17,7 @@ import pytest
 from osw.core import (
     AddOverwriteClassOptions,
     apply_generated_jsonld_context,
+    is_generated_schema_reference,
     remove_generated_schema_section,
     strip_root_identity_members,
     strip_root_members_equal_to_generated,
@@ -444,6 +445,58 @@ def test_root_level_second_save_with_a_changed_template_unions(store):
     second = store(category(), second_template, first)
 
     assert second["required"] == ["gen", "other"]
+
+
+@pytest.mark.parametrize(
+    "entry, generated",
+    [
+        (
+            "/wiki/Category:OSW0e7fab2262fb4427ad0fa454bc868a0d?action=raw&slot=jsonschema",
+            True,
+        ),
+        # single characters osw-python rendered from a string subclass_of
+        ("/wiki/d?action=raw&slot=jsonschema", True),
+        ("/wiki/?action=raw&slot=jsonschema", True),
+        # hand written: a fragment, another query, an external context
+        (
+            "/wiki/Category:OSWd2520fa016844e01af0097a85bb25b25?action=raw&slot=jsonschema"
+            "#/properties/prefix_units/items",
+            False,
+        ),
+        ("/wiki/JsonSchema:Label?action=raw", False),
+        ("https://schema.org/", False),
+        ("Category:OSW0e7fab2262fb4427ad0fa454bc868a0d", False),
+    ],
+)
+def test_generated_reference_is_the_form_the_templates_write(entry, generated):
+    """Cases from the Category pages of the dev wiki."""
+    assert is_generated_schema_reference(entry) is generated
+
+
+def test_context_drops_junk_references_wherever_they_stand():
+    """ClassA on the dev wiki held 43 of them, before and after its first object."""
+    manual = {"m": "Property:HasM"}
+    schema = {
+        "@context": [
+            "/wiki/d?action=raw&slot=jsonschema",
+            {},
+            "/wiki/c?action=raw&slot=jsonschema",
+            manual,
+        ]
+    }
+
+    apply_generated_jsonld_context(schema, [[PARENT, {}]], had_generated_section=True)
+
+    assert schema["@context"] == [PARENT, {}, manual]
+
+
+def test_context_keeps_a_reference_with_a_fragment():
+    fragment = PARENT + "#/properties/units/items"
+    schema = {"@context": [PARENT, fragment, {}]}
+
+    apply_generated_jsonld_context(schema, [[PARENT, {}]], had_generated_section=True)
+
+    assert schema["@context"] == [PARENT, fragment, {}]
 
 
 def test_definitions_section_save_keeps_a_root_override(store):

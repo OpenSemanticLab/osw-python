@@ -188,6 +188,9 @@ class PageTransferDependency(BaseModel):
     title: str
     depth: int
     included: bool
+    kind: Optional[str] = None
+    """Type of the dependency: "category", "property" or "template". Not set in
+    packages made before dependency types existed."""
 
 
 class PageTransferEnvelope(BaseModel):
@@ -198,6 +201,9 @@ class PageTransferEnvelope(BaseModel):
     version: Literal[1] = 1
     source: PageTransferSource
     pages: List[PagePackagePage]
+    titles: Optional[List[str]] = None
+    """Titles of the requested pages. Not set in packages made before several
+    pages could be requested; then the last page is the requested page."""
     dependencies: List[PageTransferDependency] = []
     dependencies_complete: bool = True
 

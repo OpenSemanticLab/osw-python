@@ -54,9 +54,9 @@ def _package(envelope: dict):
     return base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest()
 
 
-def _export(site=None, title=ITEM, **kwargs):
+def _export(site=None, titles=None, **kwargs):
     site = site or _source()
-    return pages.export_page(_ctx(site), title, **kwargs)
+    return pages.export_page(_ctx(site), titles or [ITEM], **kwargs)
 
 
 def _import(target, result, **kwargs):
@@ -72,11 +72,11 @@ def _writes(site):
 
 
 def _chain():
-    """ITEM -> CAT1 -> CAT2 -> CAT3, each referencing the next in jsondata."""
+    """ITEM is of CAT1, a subclass of CAT2, a subclass of CAT3."""
     site = FakeSite(SRC)
     site.add(ITEM, revid=10, jsondata={"type": [CAT1]})
-    site.add(CAT1, revid=11, jsondata={"type": [CAT2]})
-    site.add(CAT2, revid=12, jsondata={"type": [CAT3]})
+    site.add(CAT1, revid=11, jsondata={"subclass_of": [CAT2]})
+    site.add(CAT2, revid=12, jsondata={"subclass_of": [CAT3]})
     site.add(CAT3, revid=13, jsondata={"label": "end"})
     return site
 
@@ -121,7 +121,7 @@ def test_export_file_page_with_three_slots():
     result = _export(include_files=True)
 
     assert set(result) == {
-        "title",
+        "titles",
         "package",
         "sha256",
         "size",
@@ -136,6 +136,7 @@ def test_export_file_page_with_three_slots():
     assert result["size"] == len(raw)
     envelope = json.loads(raw)
     assert envelope["format"] == "osw-page-package" and envelope["version"] == 1
+    assert envelope["titles"] == [ITEM] and result["titles"] == [ITEM]
     assert envelope["source"]["domain"] == SRC
     assert envelope["source"]["url"] == f"https://{SRC}/wiki/{ITEM}"
     assert envelope["source"]["revision_ids"] == {FILE: 5, ITEM: 77}
@@ -164,7 +165,7 @@ def test_export_file_page_with_three_slots():
 
 
 def test_export_file_page_carries_its_own_binary():
-    result = _export(title=FILE)
+    result = _export(titles=[FILE])
 
     (page,) = _decode(result)["pages"]
     assert base64.b64decode(page["file_content_base64"]) == PNG
@@ -176,13 +177,12 @@ def test_export_without_include_files_has_no_binary():
 
     assert [p["name"] for p in _decode(result)["pages"]] == [ITEM[5:]]
     assert result["files"] == []
-    assert [d["title"] for d in result["dependencies"]] == [FILE]
-    assert result["dependencies"][0]["included"] is False
+    assert result["dependencies"] == []
 
 
 def test_export_missing_page_is_an_error():
     with pytest.raises(errors.NotFound):
-        _export(title="Item:OSWmissing")
+        _export(titles=["Item:OSWmissing"])
 
 
 # -- O2 / O15 ---------------------------------------------------------------
@@ -196,14 +196,17 @@ def test_export_over_cap_raises_too_large_with_cli_hint(big):
     ctx = _ctx(site, max_file_bytes=2000)
 
     with pytest.raises(errors.TooLarge) as excinfo:
-        pages.export_page(ctx, ITEM, include_files=True, dependency_depth=2)
+        pages.export_page(
+            ctx, [ITEM], include_files=True, include_categories=True, category_depth=2
+        )
 
     message = str(excinfo.value)
     assert f'osw page copy "{ITEM}"' in message
     assert f"--source {SRC}" in message
     assert "--target <TARGET_DOMAIN>" in message
     assert "--include-files" in message
-    assert "--dependency-depth 2" in message
+    assert "--include-categories" in message
+    assert "--category-depth 2" in message
 
 
 def test_export_over_cap_hint_omits_flags_not_given():
@@ -211,10 +214,16 @@ def test_export_over_cap_hint_omits_flags_not_given():
     site.store[ITEM]["main"] = "x" * 3000
 
     with pytest.raises(errors.TooLarge) as excinfo:
-        pages.export_page(_ctx(site, max_file_bytes=2000), ITEM)
+        pages.export_page(_ctx(site, max_file_bytes=2000), [ITEM])
 
-    assert "--include-files" not in str(excinfo.value)
-    assert "--dependency-depth" not in str(excinfo.value)
+    for flag in (
+        "--include-files",
+        "--include-categories",
+        "--category-depth",
+        "--include-properties",
+        "--include-templates",
+    ):
+        assert flag not in str(excinfo.value)
 
 
 def test_export_over_cap_returns_no_package_through_bound_op():
@@ -225,7 +234,7 @@ def test_export_over_cap_returns_no_package_through_bound_op():
     ctx = _ctx(site, max_file_bytes=2000)
     ctx.policy = Policy(errors_as_dicts=True)
 
-    result = bind(REGISTRY["export_page"], ctx)(ITEM)
+    result = bind(REGISTRY["export_page"], ctx)([ITEM])
 
     assert "package" not in result
     assert "osw page copy" in json.dumps(result)
@@ -236,7 +245,7 @@ def test_build_envelope_without_cap_has_no_limit():
     site.files[FILE] = b"x" * 3000
     ctx = _ctx(site, max_file_bytes=1000)
 
-    envelope, info = pages.build_envelope(ctx, ITEM, include_files=True, cap=None)
+    envelope, info = pages.build_envelope(ctx, [ITEM], include_files=True, cap=None)
 
     assert info["files"][0]["size"] == 3000
     assert len(envelope.pages) == 2
@@ -451,7 +460,7 @@ def test_import_result_has_no_content():
     site = _source()
     site.store[ITEM]["main"] = "SECRET-WIKITEXT-MARKER"
     site.store[ITEM]["jsondata"]["marker"] = "SECRET-JSON-MARKER"
-    result = pages.export_page(_ctx(site), ITEM, include_files=True)
+    result = pages.export_page(_ctx(site), [ITEM], include_files=True)
     target = FakeSite(DST).add(ITEM, main="different")
     file_b64 = base64.b64encode(PNG).decode()
 
@@ -489,7 +498,9 @@ def test_import_result_has_no_content():
 # -- O9 ---------------------------------------------------------------------
 def test_import_partial_failure():
     site = _chain()
-    result = pages.export_page(_ctx(site), ITEM, dependency_depth=2)
+    result = pages.export_page(
+        _ctx(site), [ITEM], include_categories=True, category_depth=2
+    )
     target = FakeSite(DST)
     target.fail_edit.add(CAT1)
     # package order: CAT2, CAT1, ITEM. CAT1 (second) fails; ITEM is not processed.
@@ -508,7 +519,9 @@ def test_import_partial_failure():
 
 def test_import_failure_keeps_ledger_record_of_written_pages_in_order():
     site = _chain()
-    result = pages.export_page(_ctx(site), ITEM, dependency_depth=2)
+    result = pages.export_page(
+        _ctx(site), [ITEM], include_categories=True, category_depth=2
+    )
     target = FakeSite(DST)
     target.fail_edit.add(CAT1)
 
@@ -593,7 +606,7 @@ def test_round_trip_export_into_import():
     source.add(CAT1, revid=3, jsondata={"label": "c"}, jsonschema={"x": []})
     source.store[ITEM]["jsondata"]["type"] = [CAT1]
     result = pages.export_page(
-        _ctx(source), ITEM, include_files=True, dependency_depth=1
+        _ctx(source), [ITEM], include_files=True, include_categories=True
     )
     target = FakeSite(DST)
 
@@ -620,31 +633,126 @@ def test_round_trip_export_into_import():
 
 
 # -- O12 / O13 --------------------------------------------------------------
-def test_export_dependency_depth_one():
+def test_export_category_depth_one():
     result = pages.export_page(
-        _ctx(_chain()), ITEM, dependency_depth=1, max_dependencies=50
+        _ctx(_chain()),
+        [ITEM],
+        include_categories=True,
+        category_depth=1,
+        max_dependencies=50,
     )
 
     assert result["dependencies"] == [
-        {"title": CAT1, "depth": 1, "included": True},
-        {"title": CAT2, "depth": 2, "included": False},
-        {"title": CAT3, "depth": 3, "included": False},
+        {"title": CAT1, "depth": 1, "included": True, "kind": "category"},
+        {"title": CAT2, "depth": 2, "included": False, "kind": "category"},
     ]
     assert result["dependencies_complete"] is True
     assert result["hint"] is None
     assert result["pages"] == [CAT1, ITEM]
 
 
-def test_export_dependency_depth_zero_adds_no_pages():
-    result = pages.export_page(_ctx(_chain()), ITEM, dependency_depth=0)
+def test_export_categories_off_lists_the_direct_category_only():
+    result = pages.export_page(_ctx(_chain()), [ITEM])
 
     assert result["pages"] == [ITEM]
-    assert [d["depth"] for d in result["dependencies"]] == [1, 2, 3]
-    assert not any(d["included"] for d in result["dependencies"])
+    assert result["dependencies"] == [
+        {"title": CAT1, "depth": 1, "included": False, "kind": "category"}
+    ]
+
+
+def test_export_category_and_its_parent_parent_first_absent_at_depth_one():
+    site = FakeSite(SRC)
+    site.add(ITEM, revid=1, jsondata={"type": [CAT1]})
+    site.add(CAT1, revid=2, jsondata={"subclass_of": [CAT2]})
+    site.add(CAT2, revid=3, jsondata={"label": "parent"})
+
+    both = pages.export_page(_ctx(site), [ITEM], include_categories=True)
+    one = pages.export_page(
+        _ctx(site), [ITEM], include_categories=True, category_depth=1
+    )
+
+    assert both["pages"] == [CAT2, CAT1, ITEM]
+    assert one["pages"] == [CAT1, ITEM]
+
+
+def test_export_requested_category_takes_its_parents_as_direct_references():
+    site = FakeSite(SRC)
+    site.add(CAT1, revid=2, jsondata={"subclass_of": [CAT2], "type": [CAT3]})
+    site.add(CAT2, revid=3, jsondata={"label": "parent"})
+    site.add(CAT3, revid=4, jsondata={"label": "meta"})
+
+    on = pages.export_page(
+        _ctx(site), [CAT1], include_categories=True, category_depth=1
+    )
+    off = pages.export_page(_ctx(site), [CAT1])
+
+    assert on["pages"] == [CAT2, CAT1]
+    assert off["pages"] == [CAT1]
+    assert off["dependencies"] == [
+        {"title": CAT2, "depth": 1, "included": False, "kind": "category"}
+    ]
+
+
+def test_export_category_parents_from_allof_and_context_urls():
+    site = FakeSite(SRC)
+    site.add(ITEM, revid=1, jsondata={"type": [CAT1]})
+    site.add(
+        CAT1,
+        revid=2,
+        jsonschema={
+            "allOf": [{"$ref": f"/wiki/{CAT2}?action=raw"}],
+            "@context": [f"/wiki/{CAT3}?action=raw", {"x": "y"}],
+        },
+    )
+    site.add(CAT2, revid=3, jsondata={"label": "two"})
+    site.add(CAT3, revid=4, jsondata={"label": "three"})
+
+    result = pages.export_page(_ctx(site), [ITEM], include_categories=True)
+
+    assert sorted(result["pages"][:2]) == sorted([CAT2, CAT3])
+    assert result["pages"][2:] == [CAT1, ITEM]
+
+
+def test_export_category_walk_never_follows_the_type_of_a_category():
+    site = FakeSite(SRC)
+    site.add(ITEM, revid=1, jsondata={"type": [CAT1]})
+    site.add(CAT1, revid=2, jsondata={"type": [CAT2]})
+    site.add(CAT2, revid=3, jsondata={"label": "meta"})
+
+    result = pages.export_page(_ctx(site), [ITEM], include_categories=True)
+
+    assert result["pages"] == [CAT1, ITEM]
+
+
+def test_export_never_collects_items_with_all_flags_on():
+    other = "Item:OSW" + "e" * 32
+    site = _chain()
+    site.store[ITEM]["jsondata"]["related"] = other
+    site.add(other, revid=3, jsondata={"label": "other"})
+
+    result = pages.export_page(
+        _ctx(site),
+        [ITEM],
+        include_files=True,
+        include_categories=True,
+        include_properties=True,
+        include_templates=True,
+    )
+
+    assert other not in result["pages"]
+    assert all(d["title"] != other for d in result["dependencies"])
+    assert result["pages"] == [CAT3, CAT2, CAT1, ITEM]
+
+
+def test_export_category_depth_must_be_positive():
+    with pytest.raises(errors.InvalidInput, match="category_depth"):
+        _export(include_categories=True, category_depth=0)
 
 
 def test_export_dependency_pages_deepest_first():
-    result = pages.export_page(_ctx(_chain()), ITEM, dependency_depth=3)
+    result = pages.export_page(
+        _ctx(_chain()), [ITEM], include_categories=True, category_depth=3
+    )
 
     assert result["pages"] == [CAT3, CAT2, CAT1, ITEM]
 
@@ -653,14 +761,18 @@ def test_export_dependency_missing_on_source_is_not_included():
     site = _chain()
     del site.store[CAT1]
 
-    result = pages.export_page(_ctx(site), ITEM, dependency_depth=1)
+    result = pages.export_page(_ctx(site), [ITEM], include_categories=True)
 
-    assert result["dependencies"] == [{"title": CAT1, "depth": 1, "included": False}]
+    assert result["dependencies"] == [
+        {"title": CAT1, "depth": 1, "included": False, "kind": "category"}
+    ]
     assert result["pages"] == [ITEM]
 
 
 def test_export_max_dependencies_incomplete():
-    result = pages.export_page(_ctx(_chain()), ITEM, max_dependencies=2)
+    result = pages.export_page(
+        _ctx(_chain()), [ITEM], include_categories=True, max_dependencies=2
+    )
 
     assert [d["title"] for d in result["dependencies"]] == [CAT1, CAT2]
     assert result["dependencies_complete"] is False
@@ -669,11 +781,207 @@ def test_export_max_dependencies_incomplete():
 
 
 def test_export_max_dependencies_exactly_chain_length_is_complete():
-    result = pages.export_page(_ctx(_chain()), ITEM, max_dependencies=3)
+    result = pages.export_page(
+        _ctx(_chain()), [ITEM], include_categories=True, max_dependencies=3
+    )
 
     assert len(result["dependencies"]) == 3
     assert result["dependencies_complete"] is True
     assert result["hint"] is None
+
+
+def test_export_max_dependencies_counts_listed_dependencies_of_every_type():
+    site = FakeSite(SRC)
+    site.add(
+        ITEM,
+        revid=1,
+        jsondata={"type": [CAT1]},
+        jsonschema={"@context": [{"a": {"@id": "Property:A"}, "b": "Property:B"}]},
+    )
+    site.add(CAT1, revid=2)
+
+    result = pages.export_page(_ctx(site), [ITEM], max_dependencies=2)
+
+    assert len(result["dependencies"]) == 2
+    assert result["dependencies_complete"] is False
+
+
+def _typed_source():
+    """ITEM of CAT1; CAT1 has a property, a template, and a file in its jsondata."""
+    site = FakeSite(SRC)
+    site.add(ITEM, revid=10, jsondata={"type": [CAT1]})
+    site.add(
+        CAT1,
+        revid=11,
+        jsondata={"label": "c", "icon": FILE},
+        jsonschema={
+            "@context": [{"name": {"@id": "Property:HasName"}}],
+            "allOf": [{"$ref": "/wiki/JsonSchema:Base?action=raw"}],
+        },
+    )
+    site.add("Property:HasName", revid=12, main="prop")
+    site.add("JsonSchema:Base", revid=13, jsonschema={"title": "base"})
+    site.add(FILE, revid=14, main="file text", jsondata={"name": "b.png"})
+    site.files[FILE] = PNG
+    return site
+
+
+def test_export_properties_and_templates_follow_their_own_flags():
+    site = _typed_source()
+    categories = {"include_categories": True}
+
+    plain = pages.export_page(_ctx(site), [ITEM], **categories)
+    props = pages.export_page(_ctx(site), [ITEM], include_properties=True, **categories)
+    templates = pages.export_page(
+        _ctx(site), [ITEM], include_templates=True, **categories
+    )
+    both = pages.export_page(
+        _ctx(site),
+        [ITEM],
+        include_properties=True,
+        include_templates=True,
+        **categories,
+    )
+
+    assert plain["pages"] == [CAT1, ITEM]
+    assert props["pages"] == ["Property:HasName", CAT1, ITEM]
+    assert templates["pages"] == ["JsonSchema:Base", CAT1, ITEM]
+    assert both["pages"] == ["Property:HasName", "JsonSchema:Base", CAT1, ITEM]
+    assert {(d["title"], d["kind"], d["included"]) for d in both["dependencies"]} == {
+        (CAT1, "category", True),
+        ("Property:HasName", "property", True),
+        ("JsonSchema:Base", "template", True),
+    }
+
+
+def test_export_properties_of_a_category_need_include_categories():
+    site = _typed_source()
+
+    result = pages.export_page(
+        _ctx(site), [ITEM], include_properties=True, include_templates=True
+    )
+
+    # only direct references of the requested page count, and there are none
+    assert result["pages"] == [ITEM]
+    assert [d["title"] for d in result["dependencies"]] == [CAT1]
+
+
+def test_export_properties_of_the_requested_page_when_switched_off_are_listed():
+    site = FakeSite(SRC)
+    site.add(
+        ITEM,
+        revid=1,
+        jsonschema={
+            "@context": [{"n": {"@id": "Property:HasName"}}],
+            "x": {"$ref": "/wiki/JsonSchema:Base?action=raw"},
+        },
+    )
+
+    result = pages.export_page(_ctx(site), [ITEM])
+
+    assert result["pages"] == [ITEM]
+    assert sorted(
+        (d["title"], d["kind"], d["included"]) for d in result["dependencies"]
+    ) == [
+        ("JsonSchema:Base", "template", False),
+        ("Property:HasName", "property", False),
+    ]
+
+
+def test_export_files_of_an_included_category_need_the_flags():
+    site = _typed_source()
+
+    with_files = pages.export_page(
+        _ctx(site), [ITEM], include_files=True, include_categories=True
+    )
+    no_categories = pages.export_page(_ctx(site), [ITEM], include_files=True)
+    no_files = pages.export_page(_ctx(site), [ITEM], include_categories=True)
+
+    assert with_files["pages"] == [CAT1, FILE, ITEM]
+    assert [f["title"] for f in with_files["files"]] == [FILE]
+    package = _decode(with_files)
+    file_page = next(p for p in package["pages"] if p["name"] == FILE[5:])
+    assert base64.b64decode(file_page["file_content_base64"]) == PNG
+    assert FILE not in no_categories["pages"] and no_categories["files"] == []
+    assert FILE not in no_files["pages"] and no_files["files"] == []
+
+
+def test_export_file_of_a_missing_file_page_gives_a_hint_once():
+    site = FakeSite(SRC)
+    gone = "File:OSW" + "d" * 32 + ".png"
+    site.add(ITEM, revid=1, jsondata={"type": [CAT1], "a": gone})
+    site.add(CAT1, revid=2, jsondata={"icon": gone})
+
+    result = pages.export_page(
+        _ctx(site), [ITEM], include_files=True, include_categories=True
+    )
+
+    assert result["pages"] == [CAT1, ITEM]
+    assert result["hint"] == f"File page '{gone}' does not exist on the source."
+
+
+def test_export_two_titles_in_the_given_order():
+    site = _source()
+    site.add(CAT1, revid=3, jsondata={"label": "c"})
+
+    result = pages.export_page(_ctx(site), [ITEM, CAT1], include_files=True)
+
+    assert result["titles"] == [ITEM, CAT1]
+    assert result["pages"] == [FILE, ITEM, CAT1]
+    assert _decode(result)["titles"] == [ITEM, CAT1]
+    out = _import(FakeSite(DST), result, dry_run=True)
+    assert [(p["title"], p["role"]) for p in out["pages"]] == [
+        (FILE, "file"),
+        (ITEM, "page"),
+        (CAT1, "page"),
+    ]
+
+
+def test_export_removes_duplicate_titles_and_keeps_the_order():
+    site = _source()
+    site.add(CAT1, revid=3, jsondata={"label": "c"})
+
+    result = pages.export_page(_ctx(site), [CAT1, ITEM, CAT1])
+
+    assert result["titles"] == [CAT1, ITEM]
+    assert result["pages"] == [CAT1, ITEM]
+
+
+def test_export_missing_titles_are_named():
+    site = _source()
+
+    with pytest.raises(errors.NotFound) as excinfo:
+        pages.export_page(_ctx(site), [ITEM, "Item:OSWmissing1", "Item:OSWmissing2"])
+
+    assert "Item:OSWmissing1" in str(excinfo.value)
+    assert "Item:OSWmissing2" in str(excinfo.value)
+    assert ITEM not in str(excinfo.value)
+
+
+def test_export_needs_at_least_one_title():
+    with pytest.raises(errors.InvalidInput, match="titles"):
+        pages.export_page(_ctx(_source()), [])
+
+
+def test_package_without_titles_and_kind_still_imports():
+    """A package made before ``titles`` and ``kind`` existed."""
+    result = pages.export_page(_ctx(_dep_source()), [ITEM], include_categories=True)
+    package = _decode(result)
+    del package["titles"]
+    for dependency in package["dependencies"]:
+        del dependency["kind"]
+    package_text, digest = _package(package)
+    target = FakeSite(DST)
+
+    out = pages.import_page(
+        _ctx(target), package_text, digest, overwrite=False, dry_run=False
+    )
+
+    assert [(p["title"], p["role"], p["action"]) for p in out["pages"]] == [
+        (CAT1, "dependency", "create"),
+        (ITEM, "page", "create"),
+    ]
+    assert out["dependencies"] == [{"title": CAT1, "status": "created"}]
 
 
 # -- O14 / dependency statuses ----------------------------------------------
@@ -685,7 +993,7 @@ def _dep_source():
 
 
 def test_import_existing_dependency_differs_not_written():
-    result = pages.export_page(_ctx(_dep_source()), ITEM, dependency_depth=1)
+    result = pages.export_page(_ctx(_dep_source()), [ITEM], include_categories=True)
     target = FakeSite(DST).add(CAT1, jsondata={"label": "target"}, jsonschema={"s": 1})
 
     out = _import(target, result, overwrite=True)
@@ -702,7 +1010,7 @@ def test_import_existing_dependency_differs_not_written():
 
 
 def test_import_identical_dependency_is_exists_identical_without_guidance():
-    result = pages.export_page(_ctx(_dep_source()), ITEM, dependency_depth=1)
+    result = pages.export_page(_ctx(_dep_source()), [ITEM], include_categories=True)
     target = FakeSite(DST).add(CAT1, jsondata={"label": "source"}, jsonschema={"s": 1})
 
     out = _import(target, result, overwrite=True)
@@ -713,7 +1021,7 @@ def test_import_identical_dependency_is_exists_identical_without_guidance():
 
 
 def test_import_missing_included_dependency_dry_run_and_write():
-    result = pages.export_page(_ctx(_dep_source()), ITEM, dependency_depth=1)
+    result = pages.export_page(_ctx(_dep_source()), [ITEM], include_categories=True)
     target = FakeSite(DST)
 
     dry = _import(target, result, dry_run=True)
@@ -728,7 +1036,7 @@ def test_import_missing_included_dependency_dry_run_and_write():
 
 
 def test_import_not_included_dependencies_are_missing_or_unchecked():
-    result = pages.export_page(_ctx(_dep_source()), ITEM, dependency_depth=0)
+    result = pages.export_page(_ctx(_dep_source()), [ITEM])
     missing = FakeSite(DST)
     present = FakeSite(DST).add(CAT1, jsondata={"label": "x"})
 
@@ -743,7 +1051,9 @@ def test_import_not_included_dependencies_are_missing_or_unchecked():
 
 
 def test_import_incomplete_dependencies_set_guidance():
-    result = pages.export_page(_ctx(_chain()), ITEM, max_dependencies=1)
+    result = pages.export_page(
+        _ctx(_chain()), [ITEM], include_categories=True, max_dependencies=1
+    )
     target = FakeSite(DST).add(CAT1, jsondata={"x": 1})
 
     out = _import(target, result, dry_run=True)
@@ -753,7 +1063,7 @@ def test_import_incomplete_dependencies_set_guidance():
 
 
 def test_import_without_dependencies_has_no_guidance():
-    result = pages.export_page(_ctx(_chain()), CAT3)
+    result = pages.export_page(_ctx(_chain()), [CAT3])
 
     out = _import(FakeSite(DST), result, dry_run=True)
 
@@ -764,7 +1074,7 @@ def test_import_without_dependencies_has_no_guidance():
 # -- O18 --------------------------------------------------------------------
 def test_import_edit_summary_has_source_url_and_revision():
     source = _chain()
-    result = pages.export_page(_ctx(source), ITEM, dependency_depth=1)
+    result = pages.export_page(_ctx(source), [ITEM], include_categories=True)
     target = FakeSite(DST)
 
     _import(target, result)
@@ -872,10 +1182,10 @@ def test_import_compare_ignores_copied_from():
 # -- size limit edge cases --------------------------------------------------
 def test_export_non_ascii_package_below_cap_is_not_refused():
     site = FakeSite(SRC).add(ITEM, main="\u4e2d" * 600)
-    envelope, info = pages.build_envelope(_ctx(site), ITEM, cap=None)
+    envelope, info = pages.build_envelope(_ctx(site), [ITEM], cap=None)
     size = pages.export_result(envelope, info)["size"]
 
-    envelope, info = pages.build_envelope(_ctx(site), ITEM, cap=size + 100)
+    envelope, info = pages.build_envelope(_ctx(site), [ITEM], cap=size + 100)
 
     assert pages.export_result(envelope, info)["size"] == size
 
@@ -900,7 +1210,7 @@ def test_export_without_cap_reads_file_without_a_huge_read_size(monkeypatch):
     site = _source()
 
     _envelope, info = pages.build_envelope(
-        _ctx(site), ITEM, include_files=True, cap=None
+        _ctx(site), [ITEM], include_files=True, cap=None
     )
 
     assert info["files"][0]["size"] == len(PNG)
@@ -909,7 +1219,7 @@ def test_export_without_cap_reads_file_without_a_huge_read_size(monkeypatch):
 def test_source_url_encodes_spaces_and_special_characters():
     title = "Item:My page/sub \u00e4?"
     site = FakeSite(SRC).add(title, revid=3, main="text")
-    envelope, _info = pages.build_envelope(_ctx(site), title, cap=None)
+    envelope, _info = pages.build_envelope(_ctx(site), [title], cap=None)
     target = FakeSite(DST)
 
     pages.apply_envelope(
@@ -926,12 +1236,12 @@ def test_export_refuses_a_title_with_a_fragment():
     site = _source()
 
     with pytest.raises(errors.InvalidInput, match=re.escape(f"'{ITEM}'")):
-        pages.build_envelope(_ctx(site), ITEM + "#OSW" + "c" * 32, cap=None)
+        pages.build_envelope(_ctx(site), [ITEM + "#OSW" + "c" * 32], cap=None)
 
 
 def test_import_refuses_a_page_title_with_a_fragment():
     site = _source()
-    envelope, _info = pages.build_envelope(_ctx(site), ITEM, cap=None)
+    envelope, _info = pages.build_envelope(_ctx(site), [ITEM], cap=None)
     envelope.pages[-1].name += "#OSW" + "c" * 32
     target = FakeSite(DST)
 
@@ -941,3 +1251,40 @@ def test_import_refuses_a_page_title_with_a_fragment():
         )
 
     assert target.log == []
+
+
+def test_export_templates_ignore_items_and_other_namespaces():
+    other = "Item:OSW" + "e" * 32
+    site = FakeSite(SRC)
+    site.add(ITEM, revid=1, jsondata={"type": [CAT1]})
+    site.add(
+        CAT1,
+        revid=2,
+        jsonschema={
+            "x": f"/wiki/{other}?action=raw",
+            "y": "/wiki/JsonSchema:X?action=raw",
+        },
+    )
+    site.add(other, revid=3, jsondata={"label": "other"})
+    site.add("JsonSchema:X", revid=4, jsonschema={"title": "x"})
+
+    result = pages.export_page(
+        _ctx(site), [ITEM], include_categories=True, include_templates=True
+    )
+
+    assert "JsonSchema:X" in result["pages"]
+    assert other not in result["pages"]
+    assert all(d["title"] != other for d in result["dependencies"])
+
+
+def test_category_parents_keep_non_ascii_characters_in_allof_and_context():
+    class _Page:
+        def get_slot_content(self, slot):
+            if slot != "jsonschema":
+                return None
+            return {
+                "allOf": [{"$ref": "/wiki/Category:Größe?action=raw"}],
+                "@context": ["/wiki/Category:Maß?action=raw"],
+            }
+
+    assert pages._category_parents(_Page()) == ["Category:Größe", "Category:Maß"]

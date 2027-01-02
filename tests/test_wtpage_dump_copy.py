@@ -9,6 +9,7 @@ import json
 import os
 import urllib.parse
 
+import mwclient.errors
 import pytest
 
 from osw.model.page_package import PagePackagePage
@@ -212,6 +213,32 @@ def test_dump_file_page_downloads_the_binary(tmp_path):
     assert result.label == "pic"
 
 
+def test_dump_file_page_downloads_through_the_api(tmp_path):
+    # A session valid for api.php only gets a login page from the direct
+    # file URL, so the binary must come from api.php?action=download.
+    title = "File:OSW1 ä.png"
+    mw = FakeMwSite(HOST).add(title, main="desc")
+    mw.files["OSW1 ä.png"] = b"\x89PNG\x00\xff"
+    mw.direct_download_html = True
+
+    _, files = _dump(mw, title, tmp_path)
+
+    assert files["File/OSW1 ä.png"] == b"\x89PNG\x00\xff"
+    assert all("api.php?action=download" in url for url in mw.connection.urls)
+
+
+def test_dump_file_page_title_with_query_characters(tmp_path):
+    # The title goes into the api.php query, so "&", "+", "#" and "%" must be
+    # encoded or the API reads another title.
+    title = "File:a&b+c#d%e.png"
+    mw = FakeMwSite(HOST).add(title, main="desc")
+    mw.files["a&b+c#d%e.png"] = b"bin"
+
+    _, files = _dump(mw, title, tmp_path, namespace_as_folder=False)
+
+    assert files["a&b+c#d%e.png"] == b"bin"
+
+
 def test_dump_file_page_without_namespace_folder(tmp_path):
     mw = FakeMwSite(HOST).add("File:a.png", main="d")
     mw.files["a.png"] = b"bin"
@@ -225,8 +252,53 @@ def test_dump_file_page_without_namespace_folder(tmp_path):
 def test_dump_file_page_without_binary_raises(tmp_path):
     mw = FakeMwSite(HOST).add("File:a.png", main="d")
 
-    with pytest.raises(KeyError):
+    with pytest.raises(Exception, match=r"File does not exist: File:a\.png"):
         _dump(mw, "File:a.png", tmp_path)
+
+    assert not (tmp_path / "File" / "a.png").exists()
+
+
+def _site_with_file(denied):
+    mw = FakeMwSite(HOST)
+    mw.files["a.png"] = b"bin"
+    mw.denied_downloads = denied
+    return mw
+
+
+def test_download_file_retries_after_a_token_refresh():
+    mw = _site_with_file(denied=1)
+    ws = make_wtsite(mw)
+    relogins = []
+    ws._relogin = lambda: relogins.append(True)
+
+    stream = ws.download_file("File:a.png")
+
+    assert stream.read() == b"bin"
+    assert relogins == []
+    assert len(mw.connection.urls) == 2
+
+
+def test_download_file_logs_in_again_after_a_second_denial():
+    mw = _site_with_file(denied=2)
+    ws = make_wtsite(mw)
+    relogins = []
+    ws._relogin = lambda: relogins.append(True)
+
+    stream = ws.download_file("File:a.png")
+
+    assert stream.read() == b"bin"
+    assert relogins == [True]
+
+
+def test_download_file_raises_when_the_read_stays_denied():
+    mw = _site_with_file(denied=100)
+    ws = make_wtsite(mw)
+    ws._relogin = lambda: None
+
+    with pytest.raises(mwclient.errors.APIError) as excinfo:
+        ws.download_file("File:a.png")
+
+    assert excinfo.value.code == "readapidenied"
 
 
 def test_dump_returns_a_page_package_page(tmp_path):

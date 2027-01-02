@@ -14,9 +14,11 @@
       "File:OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
       "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
     ],
-    "sha256": "0793ac5b178b8ed5d6629b5b2776371cebe1c53023b1077f49067c5d3079d2da",
-    "size": 2474,
-    "title": "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    "sha256": "e56d1b8490c7fd2c40c6e7f06dcc06eb94f87728a85bfddbf9a7fa4308e19496",
+    "size": 2539,
+    "titles": [
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    ]
   },
   "import": {
     "dependencies": [],
@@ -108,11 +110,15 @@
       },
       "url": "https://a.example.invalid/wiki/Item:OSWcccccccccccccccccccccccccccccccc/S%C3%BCb_p%C3%A4ge"
     },
+    "titles": [
+      "Item:OSWcccccccccccccccccccccccccccccccc/Süb päge"
+    ],
     "version": 1
   },
   "save_package": {
     "files": [
       "packages.json",
+      "transfer.json",
       "File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png.slot_main.wikitext",
       "File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png.slot_jsondata.json",
       "File/OSWbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",

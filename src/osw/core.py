@@ -349,6 +349,20 @@ def collect_category_template_titles(
     return templates
 
 
+_GENERATED_REFERENCE = re.compile(r"/wiki/[^?#]*\?action=raw&slot=jsonschema")
+
+
+def is_generated_schema_reference(entry: Any) -> bool:
+    """Whether an @context entry has the form a schema template writes.
+
+    The templates write /wiki/<title>?action=raw&slot=jsonschema, also for a
+    broken title, e.g. the single characters osw-python rendered from a string
+    subclass_of before it iterated strings like Handlebars.js. Any other string,
+    including a reference with a fragment, is hand written.
+    """
+    return isinstance(entry, str) and _GENERATED_REFERENCE.fullmatch(entry) is not None
+
+
 def apply_generated_jsonld_context(
     schema: dict, generated_contexts: List[Any], had_generated_section: bool
 ) -> None:
@@ -363,11 +377,11 @@ def apply_generated_jsonld_context(
     generated ones, like every other root member overrides $defs/generated.
 
     The generated prefix, up to and including the first object, is rebuilt from
-    generated_contexts on every save. Only a wiki schema reference counts as a
-    generated string, any other string in the prefix, e.g. a hand-written
-    "https://schema.org/", is manual and stays in its place. The new references
-    take the place of the first old one. A reference that the manual part repeats
-    is dropped there. Without a generated section the schema was never generated
+    generated_contexts on every save. Only a string of the form the templates
+    write counts as generated (is_generated_schema_reference), wherever it
+    stands: it is removed and the new references take the place of the first
+    old one. Any other string, e.g. a hand-written "https://schema.org/", is
+    manual and stays in its place. Without a generated section the schema was never generated
     in this layout: its first object is manual and is kept. A string or object
     @context counts as an array with one entry. Modifies schema in place.
     """
@@ -411,7 +425,7 @@ def apply_generated_jsonld_context(
     rebuilt: List[Any] = []
     placed = False
     for entry in prefix:
-        if isinstance(entry, str) and _title_from_schema_ref(entry) is not None:
+        if is_generated_schema_reference(entry):
             if not placed:
                 rebuilt.extend(references)
                 placed = True
@@ -419,11 +433,7 @@ def apply_generated_jsonld_context(
             rebuilt.append(entry)
     if not placed:
         rebuilt.extend(references)
-    manual = [
-        entry
-        for entry in manual
-        if not (isinstance(entry, str) and entry in references)
-    ]
+    manual = [entry for entry in manual if not is_generated_schema_reference(entry)]
     schema["@context"] = [*rebuilt, generated_object, *manual]
 
 

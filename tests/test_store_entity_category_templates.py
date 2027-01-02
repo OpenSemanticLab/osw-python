@@ -6,10 +6,15 @@ dev wiki on 2026-11-05 (revisions 134604 and 134605). The form editor only added
 "version": "0.1.0" to each jsondata.
 
 The test stores the after-jsondata offline on top of the before-jsonschema and
-expects the jsonschema the form editor wrote, except for @context. That follows
-the @context contract: the generated prefix up to the first object is rebuilt,
-every entry after it is kept. The editor of that day took the first object block
-as generated and appended new references at the end, so its @context differs
+expects the jsonschema the form editor wrote, except for two parts. The root
+members 'type' and 'required': the editor of that day removed every root member
+that the generated section also defines, which issue 60 restricted to the page
+identity and repeated allOf refs, so these equal root members stay
+(https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/60).
+And @context. That follows the @context contract: the generated prefix up to
+the first object is rebuilt, every entry after it is kept. The editor of that
+day took the first object block as generated and appended new references at
+the end, so its @context differs
 (https://github.com/OpenSemanticLab/mediawiki-extensions-OpenSemanticLab/issues/57).
 The meta category pages come from
 the package files in tests/fixtures/category_template_selection/meta, so no wiki
@@ -28,7 +33,7 @@ from osw.core import (
     SCHEMA_DEF_KEY,
     SCHEMA_GEN_DEF_KEY,
     collect_category_template_titles,
-    strip_root_members_superseded_by_generated,
+    strip_root_identity_members,
 )
 from osw.wtsite import WtPage
 
@@ -122,6 +127,18 @@ def test_store_matches_form_editor_save(monkeypatch, name):
     schema, site = _store_offline(monkeypatch, after["jsondata"], before["jsonschema"])
 
     expected = copy.deepcopy(after["jsonschema"])
+    # the editor of that day removed every root member the generated section
+    # also defines. A schema that already had a generated section keeps them
+    # now, so compare those with the generated values rather than with the
+    # before state. A schema still in the root level layout gets the one time
+    # cleanup and matches the editor again.
+    generated = schema[SCHEMA_DEF_KEY][SCHEMA_GEN_DEF_KEY]
+    if SCHEMA_GEN_DEF_KEY in before["jsonschema"].get(SCHEMA_DEF_KEY, {}):
+        for key in ("type", "required"):
+            if key not in before["jsonschema"]:
+                continue
+            assert schema.pop(key) == generated.get(key)
+            assert key not in expected
     context = schema.pop("@context")
     expected.pop("@context")
     assert schema == expected
@@ -195,7 +212,7 @@ def test_strip_keeps_manual_siblings():
     }
     generated = {"uuid": "u", "properties": {"type": {"default": ["x"]}}}
 
-    assert strip_root_members_superseded_by_generated(root, generated) is True
+    assert strip_root_identity_members(root, generated) is True
     assert root == {"title": "t", "properties": {"type": {"minItems": 1}}}
 
 

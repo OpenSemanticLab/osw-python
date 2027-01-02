@@ -1,9 +1,10 @@
 import re
 
-from pybars import Compiler
 from pybars._compiler import _blockHelperMissing
 
 from osw.utils.js_values import JsFloat, js_number_to_string
+from osw.utils.template_helpers import HELPERS as TEMPLATE_HELPERS
+from osw.utils.template_helpers import JsCompiler
 
 
 def compile_handlebars_template(template):
@@ -19,7 +20,7 @@ def compile_handlebars_template(template):
     -------
         the compiled template
     """
-    compiler = Compiler()
+    compiler = JsCompiler()
     # pybars does not support inline escaping, so we have to wrap the raw block
     # e.g. \{{escaped}} => {{{{raw}}}}{{escaped}}{{{{/raw}}}}
     # this workaround does not support expressions withing the escaped block,
@@ -201,6 +202,7 @@ def eval_compiled_handlebars_template(
     """
 
     default_helpers = {
+        **TEMPLATE_HELPERS,
         "blockHelperMissing": _block_helper_missing,
         "join": helper_join,
         "replace": helper_replace,

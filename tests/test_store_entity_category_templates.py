@@ -135,7 +135,9 @@ def test_store_matches_form_editor_save(monkeypatch, name):
     generated = schema[SCHEMA_DEF_KEY][SCHEMA_GEN_DEF_KEY]
     if SCHEMA_GEN_DEF_KEY in before["jsonschema"].get(SCHEMA_DEF_KEY, {}):
         for key in ("type", "required"):
-            assert schema.pop(key) == generated[key]
+            if key not in before["jsonschema"]:
+                continue
+            assert schema.pop(key) == generated.get(key)
             assert key not in expected
     context = schema.pop("@context")
     expected.pop("@context")

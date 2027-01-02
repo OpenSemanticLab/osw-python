@@ -39,7 +39,14 @@ def _block_text(this, options) -> str:
 
 
 _JS_DECIMAL = re.compile(r"[+-]?(Infinity|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)")
-_JS_RADIX = {"0x": 16, "0X": 16, "0o": 8, "0O": 8, "0b": 2, "0B": 2}
+_JS_RADIX = {
+    "0x": (16, re.compile(r"[0-9a-fA-F]+")),
+    "0X": (16, re.compile(r"[0-9a-fA-F]+")),
+    "0o": (8, re.compile(r"[0-7]+")),
+    "0O": (8, re.compile(r"[0-7]+")),
+    "0b": (2, re.compile(r"[01]+")),
+    "0B": (2, re.compile(r"[01]+")),
+}
 
 
 def _js_number(value: Any) -> float:
@@ -47,7 +54,7 @@ def _js_number(value: Any) -> float:
 
     pybars gives None for a missing value, which is undefined in JavaScript, so
     None is NaN. Strings follow StringToNumber, not Python float(): '0xff' is
-    255, while '1_000', 'inf' and 'nan' are NaN.
+    255, while '1_000', '0x1_0', 'inf' and 'nan' are NaN.
     """
     if value is None:
         return math.nan
@@ -60,10 +67,10 @@ def _js_number(value: Any) -> float:
         if text == "":
             return 0.0
         if text[:2] in _JS_RADIX:
-            try:
-                return float(int(text[2:], _JS_RADIX[text[:2]]))
-            except ValueError:
+            base, digits = _JS_RADIX[text[:2]]
+            if not digits.fullmatch(text[2:]):
                 return math.nan
+            return float(int(text[2:], base))
         if _JS_DECIMAL.fullmatch(text):
             return float(text.replace("Infinity", "inf"))
         return math.nan

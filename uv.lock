@@ -2201,7 +2201,7 @@ requires-dist = [
     { name = "osw", extras = ["wikitext"], marker = "extra == 'mcp'" },
     { name = "prefect", marker = "extra == 'workflow'", specifier = ">=2.20.25,<3.0" },
     { name = "psycopg2", marker = "extra == 'db'" },
-    { name = "pybars3-wheel" },
+    { name = "pybars3-wheel", specifier = ">=0.9.7,<0.9.8" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.12.0" },
     { name = "pyld" },
     { name = "pysimplegui", marker = "extra == 'ui'", specifier = ">=6" },

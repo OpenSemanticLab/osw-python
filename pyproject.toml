@@ -50,7 +50,9 @@ dependencies = [
     # ImportError on 3.10), surfaced by ty/deptry during the migration
     'backports.strenum; python_version < "3.11"',
     "tqdm",
-    "pybars3-wheel",
+    # template_helpers imports OMeta, _each and handlebars_grammar from
+    # pybars._compiler, which is not public API
+    "pybars3-wheel>=0.9.7,<0.9.8",
     # the osw CLI (src/osw/cli); a base dependency, not an extra, so `pip
     # install osw` never ships a broken `osw` console script
     "typer",
